@@ -61,7 +61,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Path labels and merge conflicts
-        uses: kyverno/assistant/.github/actions/pr-management@e2aa5656378059aec715a4eeed728d37a688fab7
+        uses: kyverno/assistant/.github/actions/pr-management@75210877cbf1fc19a1ed1ea846ddd011950997ed
         with:
           mode: labels
           dry-run: ${{ env.DRY_RUN }}
@@ -85,7 +85,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Sync label metadata
-        uses: kyverno/assistant/.github/actions/pr-management@e2aa5656378059aec715a4eeed728d37a688fab7
+        uses: kyverno/assistant/.github/actions/pr-management@75210877cbf1fc19a1ed1ea846ddd011950997ed
         with:
           mode: sync-labels
           dry-run: ${{ env.DRY_RUN }}
@@ -112,7 +112,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Readiness classification
-        uses: kyverno/assistant/.github/actions/pr-management@e2aa5656378059aec715a4eeed728d37a688fab7
+        uses: kyverno/assistant/.github/actions/pr-management@75210877cbf1fc19a1ed1ea846ddd011950997ed
         with:
           mode: readiness
           dry-run: ${{ env.DRY_RUN }}
@@ -137,7 +137,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Stale handling and reviewer reminders
-        uses: kyverno/assistant/.github/actions/pr-management@e2aa5656378059aec715a4eeed728d37a688fab7
+        uses: kyverno/assistant/.github/actions/pr-management@75210877cbf1fc19a1ed1ea846ddd011950997ed
         with:
           mode: stale
           dry-run: ${{ env.DRY_RUN }}
