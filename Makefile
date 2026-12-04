@@ -12,7 +12,7 @@ SHELL_SCRIPTS := install.sh scripts/adopt-ci.sh container/assistant container/as
 	container/setup-profile.sh container/restore-state.sh container/verify-image.sh container/hooks/require-sandbox-terminal.sh \
 	container/assistant-workspace container/toolchains/go.sh container/toolchains/node.sh container/toolchains/kyverno-tools.sh tests/image/run.sh
 
-.PHONY: help lint lint-shell lint-dockerfile lint-providers image test unit context image-check scan check run
+.PHONY: help lint lint-shell lint-dockerfile lint-providers image test unit context image-check scan check run cli cli-test cli-lint
 
 help: ## Show available development commands
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -52,3 +52,12 @@ check: lint unit image-check ## Run linters and the Dockerfile integration check
 
 run: image ## Build and launch the sandbox using the local image
 	ASSISTANT_IMAGE=$(IMAGE):$(TAG) ./container/assistant $(ARGS)
+
+cli: ## Build the kai CLI into bin/kai
+	go build -trimpath -o bin/kai ./cmd/kai
+
+cli-test: ## Run the kai CLI's Go tests
+	go test -race ./...
+
+cli-lint: ## Lint the kai CLI with golangci-lint
+	golangci-lint run ./...

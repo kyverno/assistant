@@ -218,3 +218,9 @@ USER 1000:1000
 # Proof that the finished image works, run on the copied files with NO network (see container/verify-image.sh).
 COPY --chmod=755 container/verify-image.sh /usr/local/bin/kyverno-verify-image
 RUN --network=none kyverno-verify-image
+
+# The release tag (the image workflow passes it). `kai version` and `kai doctor` compare it with kai's own version. Last,
+# so a new tag does not invalidate the cached layers above.
+ARG VERSION=dev
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/kyverno/assistant"
