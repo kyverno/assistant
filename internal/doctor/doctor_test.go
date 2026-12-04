@@ -129,7 +129,7 @@ func TestImageSkewAndMissing(t *testing.T) {
 }
 
 func TestPlatforms(t *testing.T) {
-	for _, p := range [][2]string{{"darwin", "amd64"}, {"windows", "amd64"}} {
+	for _, p := range [][2]string{{"darwin", "amd64"}, {"windows", "amd64"}, {"linux", "386"}, {"linux", "riscv64"}} {
 		res := byName(Run(context.Background(), healthy(), Options{GOOS: p[0], GOARCH: p[1], Image: "img"}))
 		if res["platform"].Status != Warn {
 			t.Errorf("%v: %+v", p, res["platform"])
@@ -148,7 +148,8 @@ func TestVerify(t *testing.T) {
 		t.Errorf("signed: %+v", m["image signature"])
 	}
 	f.missing = map[string]bool{"cosign": true}
-	if m := byName(Run(context.Background(), f, o)); m["image signature"].Status != Warn {
-		t.Errorf("no cosign: %+v", m["image signature"])
+	res := Run(context.Background(), f, o)
+	if m := byName(res); m["image signature"].Status != Fail || !Failed(res) {
+		t.Errorf("no cosign must fail an explicit --verify-image: %+v", m["image signature"])
 	}
 }

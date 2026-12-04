@@ -57,14 +57,14 @@ func Run(ctx context.Context, r sys.Runner, o Options) []Result {
 
 	// Platform.
 	switch {
-	case o.GOOS == "darwin" && o.GOARCH == "arm64", o.GOOS == "linux":
+	case o.GOOS == "darwin" && o.GOARCH == "arm64", o.GOOS == "linux" && (o.GOARCH == "amd64" || o.GOARCH == "arm64"):
 		add("platform", OK, o.GOOS+"/"+o.GOARCH, "")
 	case o.GOOS == "darwin":
 		add("platform", Warn, "Intel Mac: OpenShell supports Apple Silicon only", "use `kai run --no-openshell` (plain Docker, less protection)")
 	case o.GOOS == "windows":
 		add("platform", Warn, "Windows: OpenShell and the launcher need Linux", "run kai from WSL2")
 	default:
-		add("platform", Warn, "unsupported platform "+o.GOOS+"/"+o.GOARCH, "")
+		add("platform", Warn, "unsupported platform "+o.GOOS+"/"+o.GOARCH+": images are published for linux/amd64 and linux/arm64 only", "")
 	}
 
 	// Docker.
@@ -167,7 +167,8 @@ func verify(ctx context.Context, r sys.Runner, ref string) Result {
 		return Result{Name: "image signature", Status: s, State: s.String(), Detail: d, Fix: f}
 	}
 	if _, err := r.LookPath("cosign"); err != nil {
-		return res(Warn, "cosign is not installed", "install cosign: https://docs.sigstore.dev/cosign/system_config/installation/")
+		// You asked for verification: not being able to run it is a failure, not a warning.
+		return res(Fail, "cosign is not installed, so the signature was not checked", "install cosign: https://docs.sigstore.dev/cosign/system_config/installation/")
 	}
 	if _, err := r.Output(ctx, "cosign", "verify", ref,
 		"--certificate-identity-regexp", certIdentityRE, "--certificate-oidc-issuer", certIssuer); err != nil {

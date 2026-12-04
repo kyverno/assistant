@@ -77,4 +77,5 @@ brews:
       bin.install_symlink "kai" => "kyverno-assistant"
       generate_completions_from_executable(bin/"kai", "completion")
     test: |
-      assert_match version.to_s, shell_output("#{bin}/kai version --short")
+      # kai prints the tag (v0.3.0); Homebrew's version drops the v.
+      assert_equal "v#{version}", shell_output("#{bin}/kai version --short").strip
