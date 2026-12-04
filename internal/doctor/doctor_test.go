@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,10 @@ func (f fake) Output(_ context.Context, name string, args ...string) (string, er
 		return v, nil
 	}
 	return "", errors.New("failed: " + key)
+}
+
+func (f fake) Stream(context.Context, func(io.Reader) error, io.Writer, string, ...string) error {
+	return errors.New("not used")
 }
 
 const inspect = `docker image inspect --format {{.Id}} {{index .Config.Labels "org.opencontainers.image.version"}} img`

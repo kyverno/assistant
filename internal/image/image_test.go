@@ -3,6 +3,7 @@ package image
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 )
 
@@ -14,6 +15,9 @@ type fake struct {
 func (f fake) LookPath(string) (string, error) { return "", nil }
 func (f fake) Output(context.Context, string, ...string) (string, error) {
 	return f.out, f.err
+}
+func (f fake) Stream(context.Context, func(io.Reader) error, io.Writer, string, ...string) error {
+	return errors.New("not used")
 }
 
 func TestInspect(t *testing.T) {

@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -78,19 +77,9 @@ func Prepare(ctx context.Context, r sys.Runner, o Options) (string, error) {
 	}
 	defer os.RemoveAll(tmp)
 
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", o.Image, "tar", "-C", "/opt/kyverno", "-c", "launcher")
-	cmd.Stderr = o.Stderr
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-	xerr := Extract(out, tmp)
-	_, _ = io.Copy(io.Discard, out)
-	if werr := cmd.Wait(); werr != nil || xerr != nil {
-		return "", fmt.Errorf("%s has no launcher at /opt/kyverno/launcher (v0.2.1 or later has one): %w", o.Image, errors.Join(werr, xerr))
+	extract := func(out io.Reader) error { return Extract(out, tmp) }
+	if err := r.Stream(ctx, extract, o.Stderr, "docker", "run", "--rm", o.Image, "tar", "-C", "/opt/kyverno", "-c", "launcher"); err != nil {
+		return "", fmt.Errorf("%s has no launcher at /opt/kyverno/launcher (v0.2.1 or later has one): %w", o.Image, err)
 	}
 	if st, err := os.Stat(filepath.Join(tmp, filepath.FromSlash(Entry))); err != nil || st.Mode()&0o111 == 0 {
 		return "", fmt.Errorf("the launcher from %s has no executable %s", o.Image, Entry)
