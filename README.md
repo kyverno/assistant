@@ -637,6 +637,7 @@ what to do first. What is built is above. What is planned, in order, is not buil
 |---|---|
 | Installing, per platform; sign-ins, tokens, models, organisation policy, upgrading, removing, troubleshooting | [`docs/getting-started.md`](docs/getting-started.md) |
 | Daily use, data, the dashboard, coding in the sandbox | [`docs/usage.md`](docs/usage.md), [`docs/setup.md`](docs/setup.md) |
+| The `kai` CLI (preview) | [`docs/cli.md`](docs/cli.md) |
 | Adopting the CI actions | [`docs/adopting-actions.md`](docs/adopting-actions.md), [`.github/actions/`](.github/actions/README.md) |
 | Writing your organisation pack | [`docs/organisation-pack.md`](docs/organisation-pack.md) |
 | Security: the policies, what was tested, and the design | [`docs/sandbox-security.md`](docs/sandbox-security.md), [`docs/container.md`](docs/container.md), [`docs/openshell-architecture.md`](docs/openshell-architecture.md), [`SECURITY.md`](SECURITY.md) |

@@ -12,3 +12,7 @@ __pycache__/
 *.pyc
 .venv/
 docs/spikes
+
+# kai builds (make cli, goreleaser)
+/bin/
+/dist/
