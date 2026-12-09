@@ -20,6 +20,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl git jq less make python3 ripgrep unzip xz-utils libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
+# The pinned Hermes ships cross-spawn 7.0.6 (CVE-2026-137199, critical), which fails the release scan. 7.1.0 is the fix,
+# with the same dependencies, so it replaces the package in place. The grep fails the build once Hermes moves off 7.0.6,
+# so this step is removed then instead of silently downgrading a newer copy.
 # Hermes keeps its install records and dependency venv under HERMES_HOME with absolute paths, so it
 # runs from the directory it was installed into, owned by the sandbox user (uid 1000). The code in
 # /opt/hermes stays root-owned and read-only.
@@ -28,6 +31,11 @@ RUN mkdir -p "$HOME" \
     && curl -fsSL https://hermes-agent.nousresearch.com/install.sh \
        | bash -s -- --non-interactive --skip-browser \
            --dir /opt/hermes --hermes-home /opt/hermes-home/.hermes --commit "${HERMES_COMMIT}" \
+    && cs=/opt/hermes/node_modules/cross-spawn \
+    && grep -q '"version": "7.0.6"' "$cs/package.json" \
+    && curl -fsSL -o /tmp/cs.tgz https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz \
+    && echo "fcf1d4215d71fe164ba4937c2a6c95d9a6244fca65978463439f539a1c242fff41e0774eb65050da9a2cea207671f551ce91879371d79516bcb1d558acf8c863  /tmp/cs.tgz" | sha512sum -c - \
+    && rm -rf "$cs" && mkdir "$cs" && tar -xzf /tmp/cs.tgz -C "$cs" --strip-components=1 && rm /tmp/cs.tgz \
     && chown -R 1000:1000 /opt/hermes-home \
     && chmod -R a+rX /opt/hermes \
     && ln -s /opt/hermes-home/.local/bin/hermes /usr/local/bin/hermes
