@@ -24,6 +24,26 @@ gh() {
   command gh "$@"
 }
 
+# Posts a comment whose body starts with $marker, then removes duplicates of it. A single-PR run and the sweep can
+# both pass a check-then-post marker test at the same time, and GitHub has no conditional create, so each poster
+# keeps the oldest comment carrying the marker and deletes the rest. Every poster picks the same survivor, and
+# deleting a comment the other run already removed is harmless. Cleanup is best effort and never fails the run.
+post_marker_comment() {
+  local number="$1" marker="$2" body="$3" ids id
+  gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body" || return 1
+  [[ "$DRY_RUN" == "true" ]] && return 0
+  if ! ids=$(gh api "repos/${GITHUB_REPOSITORY}/issues/$number/comments" --paginate --jq '.[] | {id, body}' |
+    jq -rs --arg m "$marker" '[.[] | select(.body | startswith($m)) | .id] | sort | .[1:][]'); then
+    echo "::warning::Could not list comments on #$number to remove duplicate markers"
+    return 0
+  fi
+  for id in $ids; do
+    gh api --method DELETE "repos/${GITHUB_REPOSITORY}/issues/comments/$id" > /dev/null ||
+      echo "::warning::Could not delete duplicate comment $id on #$number"
+  done
+  return 0
+}
+
 validate_connection() {
   jq -e "$2 | type == \"object\" and (.nodes | type == \"array\") and
     (.pageInfo | type == \"object\") and (.pageInfo.hasNextPage | type == \"boolean\")" "$1" > /dev/null

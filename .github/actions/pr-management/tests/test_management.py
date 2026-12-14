@@ -516,6 +516,58 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(any(call[:2] == ["pr", "comment"] for call in self.mutations))
         self.assertTrue(any("--paginate" in call for call in self.calls))
 
+    def blocked_by_unresolved_thread(self):
+        self.fixture["readiness_pr"]["reviewThreads"] = connection([], more=True)
+        self.fixture["thread_page"] = connection([{
+            "isResolved": False, "comments": {"nodes": [{"author": {"login": "reviewer"}, "createdAt": at(1)}]},
+        }])
+        return "<!-- pr-readiness-check: threads -->"
+
+    def deletes(self):
+        return [call[3] for call in self.calls if call[:3] == ["api", "--method", "DELETE"]]
+
+    def test_concurrent_marker_comments_keep_only_the_oldest(self):
+        # A single-PR run and the sweep both passed the marker check and both posted.
+        marker = self.blocked_by_unresolved_thread()
+        self.fixture["comment_objects"] = [
+            {"id": 7, "body": f"{marker}\n\nsecond"},
+            {"id": 5, "body": f"{marker}\n\nfirst"},
+            {"id": 9, "body": f"{marker}\n\nthird"},
+            {"id": 3, "body": "unrelated comment"},
+            {"id": 4, "body": f"quoting {marker} later in the body"},
+        ]
+        self.run_action()
+        self.assertTrue(any(call[:2] == ["pr", "comment"] for call in self.mutations))
+        self.assertEqual(sorted(self.deletes()), [
+            "repos/kyverno/example/issues/comments/7", "repos/kyverno/example/issues/comments/9"])
+
+    def test_single_marker_comment_deletes_nothing(self):
+        marker = self.blocked_by_unresolved_thread()
+        self.fixture["comment_objects"] = [{"id": 5, "body": f"{marker}\n\nonly"}]
+        self.run_action()
+        self.assertTrue(any(call[:2] == ["pr", "comment"] for call in self.mutations))
+        self.assertEqual(self.deletes(), [])
+
+    def test_duplicate_cleanup_failures_never_fail_the_run(self):
+        marker = self.blocked_by_unresolved_thread()
+        self.fixture["comment_objects"] = [{"id": 5, "body": marker}, {"id": 6, "body": marker}]
+        self.fixture["delete_failure"] = True
+        result = self.run_action()
+        self.assertIn("Could not delete duplicate comment 6", result.stdout + result.stderr)
+        (self.work / "calls.jsonl").unlink()
+        self.fixture.pop("delete_failure")
+        self.fixture["comment_list_failure"] = True
+        result = self.run_action()
+        self.assertIn("Could not list comments", result.stdout + result.stderr)
+        self.assertEqual(self.deletes(), [])
+
+    def test_dry_run_marker_comment_skips_duplicate_cleanup(self):
+        marker = self.blocked_by_unresolved_thread()
+        self.fixture["comment_objects"] = [{"id": 5, "body": marker}, {"id": 6, "body": marker}]
+        self.run_action(dry=True)
+        self.assertEqual(self.deletes(), [])
+        self.assertFalse(any("{id, body}" in call for call in self.calls))
+
     def test_truncated_pagination_never_clears_author_or_marks_ready(self):
         self.fixture["readiness_pr"]["labels"] = connection(
             labels("needs-author-action", "workflow-approval-required"), more=True)
