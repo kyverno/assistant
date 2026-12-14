@@ -27,13 +27,25 @@ gh() {
 # Posts a comment whose body starts with $marker, then removes duplicates of it. A single-PR run and the sweep can
 # both pass a check-then-post marker test at the same time, and GitHub has no conditional create, so each poster
 # keeps the oldest comment carrying the marker and deletes the rest. Every poster picks the same survivor, and
-# deleting a comment the other run already removed is harmless. Cleanup is best effort and never fails the run.
+# deleting a comment the other run already removed is harmless. Only comments by the account that just posted are
+# considered, so a user comment that quotes or starts with the marker is never deleted or kept in place of the
+# bot's. Cleanup is best effort and never fails the run.
 post_marker_comment() {
-  local number="$1" marker="$2" body="$3" ids id
-  gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body" || return 1
+  local number="$1" marker="$2" body="$3" url new_id ids id
+  url=$(gh pr comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body") || return 1
+  printf '%s\n' "$url"
   [[ "$DRY_RUN" == "true" ]] && return 0
-  if ! ids=$(gh api "repos/${GITHUB_REPOSITORY}/issues/$number/comments" --paginate --jq '.[] | {id, body}' |
-    jq -rs --arg m "$marker" '[.[] | select(.body | startswith($m)) | .id] | sort | .[1:][]'); then
+  new_id="${url##*#issuecomment-}"
+  if [[ ! "$new_id" =~ ^[0-9]+$ ]]; then
+    echo "::warning::Could not read the new comment ID on #$number; skipping duplicate cleanup"
+    return 0
+  fi
+  if ! ids=$(gh api "repos/${GITHUB_REPOSITORY}/issues/$number/comments" --paginate \
+    --jq '.[] | {id, body, login: .user.login}' |
+    jq -rs --arg m "$marker" --argjson new "$new_id" '
+      (map(select(.id == $new)) | first | .login) as $poster
+      | if $poster == null then error("new comment not listed") else . end
+      | [.[] | select(.login == $poster and (.body | startswith($m))) | .id] | sort | .[1:][]'); then
     echo "::warning::Could not list comments on #$number to remove duplicate markers"
     return 0
   fi

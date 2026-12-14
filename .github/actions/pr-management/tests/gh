@@ -74,7 +74,7 @@ if args[:3] == ["api", "--method", "DELETE"]:
 
 if args[:1] == ["api"]:
     endpoint = args[1]
-    if "/comments" in endpoint and "--jq" in args and args[args.index("--jq") + 1] == ".[] | {id, body}":
+    if "/comments" in endpoint and "--jq" in args and args[args.index("--jq") + 1].startswith(".[] | {id, body"):
         if "--paginate" not in args:
             fail("comments must be fully paginated")
         if fixture.get("comment_list_failure"):
