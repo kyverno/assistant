@@ -1,5 +1,5 @@
-# Builds and releases kai, the CLI (cmd/kai). The cli-release workflow runs it on every release tag (vX.Y.Z), alongside
-# the image workflow, so kai vX.Y.Z defaults to ghcr.io/kyverno/assistant:vX.Y.Z. Try it locally with:
+# Builds and releases kai, the CLI (cmd/kai). The cli-release workflow waits for the matching image tag before
+# running GoReleaser, so kai vX.Y.Z defaults to an available ghcr.io/kyverno/assistant:vX.Y.Z. Try it locally with:
 #   goreleaser release --snapshot --clean --skip=sign
 version: 2
 

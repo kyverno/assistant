@@ -1,4 +1,4 @@
-# Releases kai on every release tag (vX.Y.Z), alongside the image workflow (container-image.yml): binaries for macOS,
+# Releases kai on every release tag (vX.Y.Z), after the image workflow (container-image.yml) publishes that tag: binaries for macOS,
 # Linux and Windows on the GitHub release for the tag, a keyless cosign signature of their checksums, and the Homebrew
 # formula in kyverno/homebrew-tap (brew install kyverno/tap/kai). A pre-release tag (v1.2.3-rc1) does not move the formula.
 #
@@ -19,6 +19,7 @@ jobs:
     permissions:
       contents: write   # upload the binaries to the release
       id-token: write   # keyless signing (OIDC)
+      packages: read    # inspect the image tag before publishing the Homebrew formula
     steps:
       - name: The tap token is set
         env:
@@ -32,6 +33,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Wait for the matching container image
+        run: ./scripts/wait-for-image.sh "ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME}"
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
