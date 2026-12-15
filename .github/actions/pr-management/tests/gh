@@ -93,7 +93,11 @@ if args[:1] == ["api"]:
         print("IC_node4242")
         sys.exit(0)
     if "/pulls/" in endpoint:
-        emit(fixture["live_pr"])
+        live = dict(fixture["live_pr"])
+        # Readiness tests mirror the snapshot's labels unless one sets live_labels to model a concurrent relabel.
+        if "stale_pr" not in fixture and "readiness_pr" in fixture:
+            live["labels"] = fixture.get("live_labels", fixture["readiness_pr"]["labels"]["nodes"])
+        emit(live)
     if "/comments" in endpoint:
         if "--paginate" not in args:
             fail("comments must be fully paginated")

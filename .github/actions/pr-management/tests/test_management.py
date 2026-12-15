@@ -456,6 +456,29 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(len(self.nudges()), 12)
         self.assertEqual(len([c for c in self.mutations if "--add-label" in c and "ready-for-review" in c]), 12)
 
+    def test_a_sweep_never_overwrites_labels_a_concurrent_run_changed(self):
+        self.env["GITHUB_EVENT_NAME"] = "schedule"
+        self.fixture["discovery"] = {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [{"number": 1, "isDraft": False, "closingIssuesReferences": connection([])}],
+        }
+        self.contexts({"name": "build", "conclusion": "FAILURE", "status": "COMPLETED"})
+        # The sweep's snapshot is blocked, but a single-PR run has since marked the PR ready.
+        self.fixture["live_labels"] = labels("ready-for-review")
+        self.run_action()
+        self.assertEqual(self.mutations, [])
+        # A label outside the readiness set changing does not stop the sweep.
+        (self.work / "calls.jsonl").unlink()
+        self.fixture["live_labels"] = labels("area/cli")
+        self.run_action()
+        self.assertTrue(any("--add-label" in c and "needs-author-action" in c for c in self.mutations))
+
+    def test_a_single_pr_run_acts_on_fresh_state_despite_a_label_change(self):
+        self.contexts({"name": "build", "conclusion": "FAILURE", "status": "COMPLETED"})
+        self.fixture["live_labels"] = labels("ready-for-review")
+        self.run_action()
+        self.assertTrue(any("--add-label" in c and "needs-author-action" in c for c in self.mutations))
+
     def test_nudge_is_off_by_default_and_never_on_a_blocked_pr(self):
         pr = self.fixture["readiness_pr"]
         pr["comments"] = connection([{
@@ -657,8 +680,8 @@ class AutomationTests(unittest.TestCase):
 
     def test_draft_transition_clears_three_labels_and_preview(self):
         self.event["pull_request"]["draft"] = True
-        self.fixture["live_pr"].update(draft=True, labels=labels(
-            "ready-for-review", "needs-author-action", "workflow-approval-required"))
+        self.fixture["live_pr"]["draft"] = True
+        self.fixture["live_labels"] = labels("ready-for-review", "needs-author-action", "workflow-approval-required")
         self.run_action()
         self.assertEqual(len(self.mutations), 3)
         (self.work / "calls.jsonl").unlink()
