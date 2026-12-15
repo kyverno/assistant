@@ -300,20 +300,20 @@ plain_comment_to_nudge() {
     | sort_by(.at) | last // null | if . == null then null else {id, url, who, text} end' pr.json
 }
 
-: > pr-details.jsonl
 fetch_failures=0
 NUDGE_WINDOW_DAYS=7
+# Each PR is fetched just before it is evaluated, not all up front, so a sweep never acts on a snapshot taken
+# minutes earlier while a single-PR run, in its own concurrency group, has since acted on newer state.
 for number in $(jq -r '.[]' qualifying-numbers.json); do
+  : > pr-details.jsonl
   if ! fetch_pr_details; then
     echo "::warning::PR #$number: detail fetch failed — skipping this PR."
     fetch_failures=$((fetch_failures + 1))
+    continue
   fi
-done
-jq -s '.' pr-details.jsonl > prs.json
-returned_count=$(jq 'length' prs.json)
-
-for ((i = 0; i < returned_count; i++)); do
-  jq -c ".[$i]" prs.json > pr.json
+  # Closed, Dependabot's, or a draft: fetch_pr_details has already handled it.
+  [[ -s pr-details.jsonl ]] || continue
+  jq -c '.' pr-details.jsonl > pr.json
 
   number=$(jq -r '.number' pr.json)
   author=$(jq -r '.author.login' pr.json)
@@ -370,6 +370,16 @@ for ((i = 0; i < returned_count; i++)); do
   if ! jq -e --arg head "$head_sha" \
     '.state == "open" and .draft == false and .head.sha == $head' live-pr.json > /dev/null; then
     echo "::warning::PR #$number: state/draft/head changed during evaluation — leaving labels as-is."
+    continue
+  fi
+  # A single-PR run has its own concurrency group, so it can relabel this PR while the sweep evaluates it. If the
+  # readiness labels no longer match the sweep's snapshot, that run (or a person) acted on newer state: leave the
+  # PR to it rather than overwrite its labels with an older classification.
+  if [[ "$mode" == "sweep" ]] && ! jq -e --slurpfile snapshot pr.json '
+    def managed: map(select(. == "ready-for-review" or . == "needs-author-action" or
+      . == "workflow-approval-required")) | sort;
+    ([.labels[].name] | managed) == ([$snapshot[0].labels.nodes[].name] | managed)' live-pr.json > /dev/null; then
+    echo "PR #$number: readiness labels changed during the sweep — leaving them to the run that changed them."
     continue
   fi
 
