@@ -94,11 +94,8 @@ jobs:
     if: inputs.mode == 'readiness'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # One group per PR, so a run on one PR never queues behind, or cancels, a run on another. The scheduled and
-    # manual sweeps share the sweep group. A sweep and a single-PR run can still touch the same PR at once;
-    # post_marker_comment removes the duplicate comment that can cause.
     concurrency:
-      group: pr-readiness-${{ github.event.pull_request.number || 'sweep' }}
+      group: pr-readiness
       cancel-in-progress: false
     permissions:
       contents: read
