@@ -65,8 +65,23 @@ if args[:2] == ["pr", "list"]:
 if args[:2] == ["pr", "view"]:
     emit([])
 
+if args[:3] == ["api", "--method", "DELETE"]:
+    if "/issues/comments/" not in args[3]:
+        fail(f"Unexpected delete: {args}")
+    if fixture.get("delete_failure"):
+        fail("delete denied")
+    sys.exit(0)
+
 if args[:1] == ["api"]:
     endpoint = args[1]
+    if "/comments" in endpoint and "--jq" in args and args[args.index("--jq") + 1].startswith(".[] | {id, body"):
+        if "--paginate" not in args:
+            fail("comments must be fully paginated")
+        if fixture.get("comment_list_failure"):
+            fail("comment list failed")
+        for comment in fixture.get("comment_objects", []):
+            print(json.dumps(comment))
+        sys.exit(0)
     if "/actions/runs?" in endpoint:
         if fixture.get("gated_failure"):
             fail("approval lookup failed")

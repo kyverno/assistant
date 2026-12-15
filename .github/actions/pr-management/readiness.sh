@@ -411,7 +411,7 @@ for ((i = 0; i < returned_count; i++)); do
       if [[ "$infra_finding" != "[]" ]]; then
         # Marker hashes the message, so a different red check later gets its own comment.
         if ! grep -qF -- "$infra_marker" comments.txt; then
-          gh pr comment "$number" --repo "${GITHUB_REPOSITORY}" --body "$infra_marker
+          post_marker_comment "$number" "$infra_marker" "$infra_marker
 Everything else here looks ready, so this is labelled \`ready-for-review\`. ${infra_message}"
         fi
       fi
@@ -424,7 +424,7 @@ Everything else here looks ready, so this is labelled \`ready-for-review\`. ${in
           nudge_quote=$(jq -r '.text' <<< "$nudge_target")
           # Added after the substitution: $(...) would strip the blank line that ends the quote.
           [[ -n "$nudge_quote" ]] && nudge_quote="> ${nudge_quote}"$'\n\n'
-          gh pr comment "$number" --repo "${GITHUB_REPOSITORY}" --body "$nudge_marker
+          post_marker_comment "$number" "$nudge_marker" "$nudge_marker
 @$(jq -r '.who' <<< "$nudge_target"), in [your comment]($(jq -r '.url' <<< "$nudge_target")):
 
 ${nudge_quote}This PR is ready for review and that comment has had no reply or push since. Is it a requested change? If so, please submit it as **Request changes**. The bot then tracks it until the author replies or pushes. If you'd rather not use a formal review, add \`hold\` to stop the bot changing labels on this PR, and remove it once the comment is resolved."
@@ -451,7 +451,7 @@ ${nudge_quote}This PR is ready for review and that comment has had no reply or p
   items=$(jq -r '.[] | "- " + .message' <<< "$blocking")
   body=$(printf '%s\n\n@%s this PR needs a bit more before it can be reviewed:\n%s' "$marker" "$author" "$items")
 
-  gh pr comment "$number" --repo "${GITHUB_REPOSITORY}" --body "$body"
+  post_marker_comment "$number" "$marker" "$body"
 done
 
 if [[ "$fetch_failures" -gt 0 ]]; then
