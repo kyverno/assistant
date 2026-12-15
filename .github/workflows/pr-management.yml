@@ -61,7 +61,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Path labels and merge conflicts
-        uses: kyverno/assistant/.github/actions/pr-management@9c967ea1381c4aedf339600324010a6e5ced797e
+        uses: kyverno/assistant/.github/actions/pr-management@7802c546d2386d5bed1dd0d47bcf50b121b43732
         with:
           mode: labels
           dry-run: ${{ env.DRY_RUN }}
@@ -85,7 +85,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Sync label metadata
-        uses: kyverno/assistant/.github/actions/pr-management@9c967ea1381c4aedf339600324010a6e5ced797e
+        uses: kyverno/assistant/.github/actions/pr-management@7802c546d2386d5bed1dd0d47bcf50b121b43732
         with:
           mode: sync-labels
           dry-run: ${{ env.DRY_RUN }}
@@ -94,8 +94,12 @@ jobs:
     if: inputs.mode == 'readiness'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # One group per PR, so a run on one PR never queues behind, or cancels, a run on another. The scheduled and
+    # manual sweeps share the sweep group. When a sweep and a single-PR run touch the same PR at once, the sweep
+    # skips a PR whose readiness labels changed during its evaluation, and post_marker_comment removes duplicate
+    # comments.
     concurrency:
-      group: pr-readiness
+      group: pr-readiness-${{ github.event.pull_request.number || 'sweep' }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -112,7 +116,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Readiness classification
-        uses: kyverno/assistant/.github/actions/pr-management@9c967ea1381c4aedf339600324010a6e5ced797e
+        uses: kyverno/assistant/.github/actions/pr-management@7802c546d2386d5bed1dd0d47bcf50b121b43732
         with:
           mode: readiness
           dry-run: ${{ env.DRY_RUN }}
@@ -137,7 +141,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Stale handling and reviewer reminders
-        uses: kyverno/assistant/.github/actions/pr-management@9c967ea1381c4aedf339600324010a6e5ced797e
+        uses: kyverno/assistant/.github/actions/pr-management@7802c546d2386d5bed1dd0d47bcf50b121b43732
         with:
           mode: stale
           dry-run: ${{ env.DRY_RUN }}
