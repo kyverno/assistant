@@ -1,0 +1,133 @@
+# Kyverno AuthZ in HTTP mode, reading ValidatingPolicies and PolicyExceptions from the cluster and
+# writing every decision to an OpenReports report. The image is a main-branch build, the first with
+# MCP parsing (object.mcp.request); no release has it yet.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kyverno
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kyverno-authz
+  namespace: kyverno
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kyverno-authz
+rules:
+  - apiGroups: [policies.kyverno.io]
+    resources: [validatingpolicies, policyexceptions]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [openreports.io]
+    resources: [reports, reports/status, clusterreports, clusterreports/status]
+    verbs: [create, delete, get, list, patch, update, watch, deletecollection]
+  # Policies look up each sandbox's scope (resource.List on configmaps in the agents namespace).
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kyverno-authz
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kyverno-authz
+subjects:
+  - kind: ServiceAccount
+    name: kyverno-authz
+    namespace: kyverno
+---
+# The GitHub read token for live lookups: only this one Secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kyverno-authz-github-lookup
+  namespace: agents
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [github-lookup]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kyverno-authz-github-lookup
+  namespace: agents
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kyverno-authz-github-lookup
+subjects:
+  - kind: ServiceAccount
+    name: kyverno-authz
+    namespace: kyverno
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kyverno-authz
+  namespace: kyverno
+  labels: {app: kyverno-authz}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: kyverno-authz}
+  template:
+    metadata:
+      labels: {app: kyverno-authz}
+    spec:
+      serviceAccountName: kyverno-authz
+      containers:
+        - name: authz
+          image: ghcr.io/kyverno/kyverno-authz:bf9a515662ac7d7e10bf9d6e8c838db0a4dbb265
+          args:
+            - serve
+            - http
+            - authz-server
+            - --server-address=:9081
+            - --probes-address=:9080
+            - --metrics-address=:9082
+            - --kube-policy-source=true
+            - --nested-request=true
+            - --openreports-enabled=true
+            - --reports-filter=pass,fail,error
+            - --report-flush-interval=5s
+          env:
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports:
+            - {containerPort: 9081, name: authz}
+            - {containerPort: 9080, name: probes}
+          readinessProbe:
+            httpGet: {path: /readyz, port: 9080}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 384Mi}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kyverno-authz
+  namespace: kyverno
+spec:
+  type: NodePort
+  selector: {app: kyverno-authz}
+  ports:
+    - {name: authz, port: 9081, targetPort: 9081, nodePort: 30081}

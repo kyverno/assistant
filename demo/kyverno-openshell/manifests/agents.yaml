@@ -1,0 +1,18 @@
+# What each OpenShell sandbox may write to. One ConfigMap per sandbox, named after it and labelled
+# openshell.io/sandbox=<name>; the policies look it up by that label on every write, so editing it
+# changes what the agent may do, with no restart.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agents
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: assistant-maint
+  namespace: agents
+  labels:
+    openshell.io/sandbox: assistant-maint
+data:
+  # owner/repo, comma separated
+  repos: suhaani-agarwal/kyctrl-demo-target

@@ -1,0 +1,18 @@
+# A maintainer's approval for one write: lets SANDBOX write on REPO#NUMBER even though the pull
+# request is not labelled ready-for-review. Filled in and applied by approve.sh; delete it to revoke.
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: approve-${SANDBOX}-${NAME}
+  namespace: agents
+  labels:
+    demo.kyverno.io/approval: "true"
+spec:
+  evaluationMode: HTTP
+  policyRefs:
+    - kind: ValidatingPolicy
+      name: agent-pr-ready
+  matchConditions:
+    - name: this-sandbox-this-target
+      expression: >-
+        variables.sandbox == "${SANDBOX}" && variables.repo == "${REPO}" && variables.number == ${NUMBER}

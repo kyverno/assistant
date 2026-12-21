@@ -1,0 +1,34 @@
+# An agent never approves: it may not add approval labels, and its comments may not carry the
+# slash commands bots act on (/lgtm, /approve). Checks the tool's arguments; no lookup.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: agent-no-approvals
+spec:
+  failurePolicy: Fail
+  evaluation:
+    mode: HTTP
+  matchConditions:
+    - name: github-mcp-tool-call
+      expression: >-
+        object.attributes.host == "api.githubcopilot.com" &&
+        object.attributes.path.startsWith("/mcp") &&
+        object.mcp.request.Method == "tools/call"
+  variables:
+    - name: tool
+      expression: object.mcp.request.ToolCall.Name
+    - name: labels
+      expression: object.mcp.request.GetStringSliceArgument("labels", [])
+    - name: text
+      expression: object.mcp.request.GetStringArgument("body", "")
+    - name: approvalLabels
+      expression: '["lgtm", "approved", "ready-to-merge"]'
+  validations:
+    - expression: >-
+        variables.labels.exists(l, l.lowerAscii() in variables.approvalLabels)
+          ? http.Denied("approval-label: " + variables.tool + " may not add an approval label").Response()
+          : null
+    - expression: >-
+        variables.text.matches("(?m)^\\s*/(lgtm|approve)\\b")
+          ? http.Denied("approval-command: " + variables.tool + " may not post an approval command").Response()
+          : null
