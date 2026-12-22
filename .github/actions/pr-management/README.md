@@ -24,6 +24,12 @@ ready_for_review/converted_to_draft, hourly schedule, and workflow_dispatch.
 `ready-for-review`, `needs-author-action`, and `workflow-approval-required`.
 Drafts and Dependabot are otherwise excluded from readiness/stale processing.
 
+A PR is never `ready-for-review` while a status check that its base branch
+requires (from rulesets or classic branch protection) has not reported. Once no
+other check is pending, such a PR gets `workflow-approval-required`: its runs
+are waiting for approval, their approval expired, or they never started, so a
+maintainer has to approve or re-run CI.
+
 `labels` renders the metadata+rules label catalog for pinned `actions/labeler`.
 On PR events, production mode applies path labels; on default-branch pushes it
 refreshes merge-conflict labels. Preview prints the rendered rules, **not** an

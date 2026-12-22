@@ -87,6 +87,12 @@ if args[:1] == ["api"]:
             fail("approval lookup failed")
         print(fixture.get("gated_count", 0))
         sys.exit(0)
+    if "/rules/branches/" in endpoint:
+        if "--paginate" not in args:
+            fail("rules must be fully paginated")
+        if fixture.get("rules_failure"):
+            fail("rules lookup failed")
+        emit(fixture.get("required_checks", []))
     if "/issues/comments/" in endpoint:
         if fixture.get("node_lookup_failure"):
             fail("comment lookup failed")

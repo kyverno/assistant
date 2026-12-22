@@ -124,6 +124,8 @@ detail_query='
         state
         isDraft
         author { login }
+        baseRefName
+        baseRef { refUpdateRule { requiredStatusCheckContexts } }
         labels(first: 100) { pageInfo { hasNextPage endCursor } nodes { name } }
         commits(last: 1) {
           nodes { commit {
@@ -300,6 +302,21 @@ plain_comment_to_nudge() {
     | sort_by(.at) | last // null | if . == null then null else {id, url, who, text} end' pr.json
 }
 
+# Prints the status checks the PR's base branch requires, as a JSON array: those of its rulesets (fetched once per
+# branch) and of classic branch protection (from the detail query). Fails if the rulesets can't be read.
+required_checks() {
+  local base=$1 cache
+  cache="required-checks-$(printf '%s' "$base" | sha1sum | cut -c1-12).json"
+  if [[ ! -f "$cache" ]]; then
+    gh api "repos/${GITHUB_REPOSITORY}/rules/branches/$(jq -rn --arg b "$base" '$b | @uri')" --paginate \
+      --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]' \
+      > "$cache.pages" || return 1
+    jq -cs 'add // []' "$cache.pages" > "$cache" || return 1
+  fi
+  jq -c --slurpfile rules "$cache" \
+    '$rules[0] + (.baseRef.refUpdateRule.requiredStatusCheckContexts // []) | unique' pr.json
+}
+
 fetch_failures=0
 NUDGE_WINDOW_DAYS=7
 # Each PR is fetched just before it is evaluated, not all up front, so a sweep never acts on a snapshot taken
@@ -365,6 +382,23 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
           (.status? and .status != "COMPLETED") or .state? == "PENDING" or .state? == "EXPECTED")]
      | length > 0)' pr.json)
 
+  # A required check that never reported is absent from the rollup, so a PR whose only check is DCO would look clean.
+  # That happens when an approval request expires (the runs end as failures with no jobs) or no run ever started.
+  # Once nothing else is pending it won't arrive by itself: a maintainer has to approve or re-run CI.
+  base_ref=$(jq -r '.baseRefName // ""' pr.json)
+  if [[ -z "$base_ref" ]] || ! required=$(required_checks "$base_ref"); then
+    echo "::warning::PR #$number: could not read the required checks of its base branch — leaving labels as-is."
+    continue
+  fi
+  missing=$(jq -r --argjson required "$required" \
+    '$required - [.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? | (.name // .context)] | join(", ")' pr.json)
+  if [[ -n "$missing" && "$pending" == "false" ]]; then
+    gated=true
+    gated_reason="required check(s) never reported: $missing"
+  elif [[ "$gated" == "true" ]]; then
+    gated_reason="$gated_count workflow run(s) awaiting approval"
+  fi
+
   # Do not clear labels or report readiness for data from a head that changed during pagination.
   gh api "repos/${GITHUB_REPOSITORY}/pulls/$number" > live-pr.json
   if ! jq -e --arg head "$head_sha" \
@@ -401,7 +435,7 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
       # Not the author's to fix, but never ready while CI hasn't run.
       [[ "$has_ready_label" == "true" ]] && gh pr edit "$number" --repo "${GITHUB_REPOSITORY}" --remove-label "ready-for-review"
       [[ "$has_label" == "true" ]] && gh pr edit "$number" --repo "${GITHUB_REPOSITORY}" --remove-label "needs-author-action"
-      echo "PR #$number: $gated_count workflow run(s) awaiting approval — not ready-for-review."
+      echo "PR #$number: $gated_reason — not ready-for-review."
     elif [[ "$pending" == "true" ]]; then
       # A new commit's checks aren't settled yet — don't let an old ready-for-review keep claiming so.
       [[ "$has_ready_label" == "true" ]] && gh pr edit "$number" --repo "${GITHUB_REPOSITORY}" --remove-label "ready-for-review"
