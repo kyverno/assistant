@@ -132,7 +132,7 @@ detail_query='
             oid
             committedDate
             statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
-              ... on CheckRun { name conclusion status startedAt }
+              ... on CheckRun { name conclusion status startedAt checkSuite { app { databaseId } } }
               ... on StatusContext { context state createdAt }
             } } }
           } }
@@ -164,7 +164,7 @@ checks_page_query='
     repository(owner: $owner, name: $name) { pullRequest(number: $number) {
       commits(last: 1) { nodes { commit {
         statusCheckRollup { contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
-          ... on CheckRun { name conclusion status startedAt }
+          ... on CheckRun { name conclusion status startedAt checkSuite { app { databaseId } } }
           ... on StatusContext { context state createdAt }
         } } }
       } } }
@@ -302,19 +302,22 @@ plain_comment_to_nudge() {
     | sort_by(.at) | last // null | if . == null then null else {id, url, who, text} end' pr.json
 }
 
-# Prints the status checks the PR's base branch requires, as a JSON array: those of its rulesets (fetched once per
-# branch) and of classic branch protection (from the detail query). Fails if the rulesets can't be read.
+# Prints the status checks the PR's base branch requires, as a JSON array of {context, integration_id}: those of its
+# rulesets (fetched once per branch) and of classic branch protection (from the detail query, which names no app).
+# Fails if the rulesets can't be read. The endpoint needs only metadata read access, which every token has.
 required_checks() {
   local base=$1 cache
   cache="required-checks-$(printf '%s' "$base" | sha1sum | cut -c1-12).json"
   if [[ ! -f "$cache" ]]; then
     gh api "repos/${GITHUB_REPOSITORY}/rules/branches/$(jq -rn --arg b "$base" '$b | @uri')" --paginate \
-      --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]' \
+      --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]
+        | {context, integration_id: (.integration_id // null)}]' \
       > "$cache.pages" || return 1
     jq -cs 'add // []' "$cache.pages" > "$cache" || return 1
   fi
   jq -c --slurpfile rules "$cache" \
-    '$rules[0] + (.baseRef.refUpdateRule.requiredStatusCheckContexts // []) | unique' pr.json
+    '$rules[0] + [(.baseRef.refUpdateRule.requiredStatusCheckContexts // [])[] | {context: ., integration_id: null}]
+      | unique' pr.json
 }
 
 fetch_failures=0
@@ -390,8 +393,16 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     echo "::warning::PR #$number: could not read the required checks of its base branch — leaving labels as-is."
     continue
   fi
-  missing=$(jq -r --argjson required "$required" \
-    '$required - [.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? | (.name // .context)] | join(", ")' pr.json)
+  # A check pinned to an app only counts when that app reported it. A status context names no app, so its name decides.
+  missing=$(jq -r --argjson required "$required" '
+    [.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]?
+      | {name: (.name // .context), app: (if .name then .checkSuite.app.databaseId else null end), status: (.name == null)}]
+    as $reported
+    | [$required[] | . as $r
+        | select(any($reported[]; .name == $r.context
+            and ($r.integration_id == null or .status or .app == $r.integration_id)) | not)
+        | .context]
+    | unique | join(", ")' pr.json)
   if [[ -n "$missing" && "$pending" == "false" ]]; then
     gated=true
     gated_reason="required check(s) never reported: $missing"

@@ -540,6 +540,19 @@ class AutomationTests(unittest.TestCase):
         self.assertIn("required check(s) never reported: unit", result.stdout)
         self.assertTrue(any(c[:2] == ["api", "repos/kyverno/example/rules/branches/main"] for c in self.calls))
 
+    def test_app_pinned_required_check_needs_that_app(self):
+        commit = self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"]["contexts"]["nodes"] = [{
+            "name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED", "checkSuite": {"app": {"databaseId": 1}}}]
+        self.fixture["required_checks"] = [{"context": "unit", "integration_id": 2}]
+        result = self.run_action()
+        self.assert_not_ready()
+        self.assertIn("required check(s) never reported: unit", result.stdout)
+        (self.work / "calls.jsonl").unlink()
+        self.fixture["required_checks"] = [{"context": "unit", "integration_id": 1}]
+        self.run_action()
+        self.assertTrue(any("--add-label" in c and "ready-for-review" in c for c in self.mutations))
+
     def test_classic_branch_protection_checks_are_required_too(self):
         self.fixture["readiness_pr"]["baseRef"] = {"refUpdateRule": {"requiredStatusCheckContexts": ["e2e"]}}
         self.run_action()
