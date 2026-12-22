@@ -211,17 +211,18 @@ paginate_connection() {
 # Pending wins over a newer completed run on purpose, as it does everywhere else in readiness: a PR is not ready while
 # any run of a check is still going. That holds the PR only until the older run finishes (a hung one ends at its job
 # timeout), after which the newest run decides. Ordering by start time instead would mark a PR ready under a run that
-# is still in progress.
+# is still in progress. Checks from different apps are different checks even with one name, so each app keeps its own.
 latest_check_per_name() {
   jq -c '
-    def key: .name // .context;
+    def name: .name // .context;
+    def key: [name, (.checkSuite.app.databaseId? // null)];
     def stamp:
       if ((.status // "COMPLETED") != "COMPLETED") or .state == "PENDING" or .state == "EXPECTED" then "~"
       else (.startedAt // .createdAt // "") end;
     if .commits.nodes[0].commit.statusCheckRollup == null then .
     else .commits.nodes[0].commit.statusCheckRollup.contexts.nodes |= (
-      [.[] | select(key == null)]
-      + ([.[] | select(key != null)] | group_by(key) | map(max_by(stamp)))
+      [.[] | select(name == null)]
+      + ([.[] | select(name != null)] | group_by(key) | map(max_by(stamp)))
     ) end' one-pr.json > one-pr-next.json && mv one-pr-next.json one-pr.json
 }
 

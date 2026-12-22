@@ -553,6 +553,18 @@ class AutomationTests(unittest.TestCase):
         self.run_action()
         self.assertTrue(any("--add-label" in c and "ready-for-review" in c for c in self.mutations))
 
+    def test_a_newer_same_named_check_from_another_app_keeps_the_pinned_one(self):
+        commit = self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"]["contexts"]["nodes"] = [
+            {"name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED", "startedAt": at(2),
+             "checkSuite": {"app": {"databaseId": 1}}},
+            {"name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED", "startedAt": at(1),
+             "checkSuite": {"app": {"databaseId": 2}}}]
+        self.fixture["required_checks"] = [{"context": "unit", "integration_id": 1}]
+        self.run_action()
+        self.assertTrue(any("--add-label" in c and "ready-for-review" in c for c in self.mutations))
+        self.assertFalse(any("workflow-approval-required" in c for c in self.mutations))
+
     def test_classic_branch_protection_checks_are_required_too(self):
         self.fixture["readiness_pr"]["baseRef"] = {"refUpdateRule": {"requiredStatusCheckContexts": ["e2e"]}}
         self.run_action()
