@@ -37,6 +37,7 @@ def labels(*names):
 def readiness():
     return {
         "number": 1, "state": "OPEN", "isDraft": False, "author": {"login": "contributor"},
+        "baseRefName": "main", "baseRef": {"refUpdateRule": None},
         "labels": connection([]),
         "commits": {"nodes": [{"commit": {"oid": SHA, "statusCheckRollup": {
             "contexts": connection([{"name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED"}]),
@@ -526,6 +527,76 @@ class AutomationTests(unittest.TestCase):
         self.fixture["gated_failure"] = True
         self.run_action()
         self.assertEqual(self.mutations, [])
+
+    def test_required_checks_that_never_reported_need_a_maintainer(self):
+        # Only DCO reported, as when the approval of every other run expired: never ready, and flagged for approval.
+        commit = self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"]["contexts"]["nodes"] = [{"context": "DCO", "state": "SUCCESS"}]
+        self.fixture["readiness_pr"]["labels"] = connection(labels("ready-for-review"))
+        self.fixture["required_checks"] = ["DCO", "unit"]
+        result = self.run_action()
+        self.assertTrue(any("--remove-label" in c and "ready-for-review" in c for c in self.mutations))
+        self.assertTrue(any("--add-label" in c and "workflow-approval-required" in c for c in self.mutations))
+        self.assertIn("required check(s) never reported: unit", result.stdout)
+        self.assertTrue(any(c[:2] == ["api", "repos/kyverno/example/rules/branches/main"] for c in self.calls))
+
+    def test_app_pinned_required_check_needs_that_app(self):
+        commit = self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"]["contexts"]["nodes"] = [{
+            "name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED", "checkSuite": {"app": {"databaseId": 1}}}]
+        self.fixture["required_checks"] = [{"context": "unit", "integration_id": 2}]
+        result = self.run_action()
+        self.assert_not_ready()
+        self.assertIn("required check(s) never reported: unit", result.stdout)
+        (self.work / "calls.jsonl").unlink()
+        self.fixture["required_checks"] = [{"context": "unit", "integration_id": 1}]
+        self.run_action()
+        self.assertTrue(any("--add-label" in c and "ready-for-review" in c for c in self.mutations))
+
+    def test_a_newer_same_named_check_from_another_app_keeps_the_pinned_one(self):
+        commit = self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]
+        commit["statusCheckRollup"]["contexts"]["nodes"] = [
+            {"name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED", "startedAt": at(2),
+             "checkSuite": {"app": {"databaseId": 1}}},
+            {"name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED", "startedAt": at(1),
+             "checkSuite": {"app": {"databaseId": 2}}}]
+        self.fixture["required_checks"] = [{"context": "unit", "integration_id": 1}]
+        self.run_action()
+        self.assertTrue(any("--add-label" in c and "ready-for-review" in c for c in self.mutations))
+        self.assertFalse(any("workflow-approval-required" in c for c in self.mutations))
+
+    def test_classic_branch_protection_checks_are_required_too(self):
+        self.fixture["readiness_pr"]["baseRef"] = {"refUpdateRule": {"requiredStatusCheckContexts": ["e2e"]}}
+        self.run_action()
+        self.assert_not_ready()
+        self.assertTrue(any("--add-label" in c and "workflow-approval-required" in c for c in self.mutations))
+
+    def test_reported_required_checks_allow_ready(self):
+        self.fixture["required_checks"] = ["unit"]
+        self.run_action()
+        self.assertTrue(any("--add-label" in c and "ready-for-review" in c for c in self.mutations))
+        self.assertFalse(any("workflow-approval-required" in c for c in self.mutations))
+
+    def test_missing_required_check_while_others_run_is_only_pending(self):
+        self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = [
+            {"name": "unit", "status": "IN_PROGRESS", "conclusion": None}]
+        self.fixture["required_checks"] = ["unit", "e2e"]
+        self.run_action()
+        self.assert_not_ready()
+        self.assertFalse(any("workflow-approval-required" in c for c in self.mutations))
+
+    def test_failed_required_checks_lookup_changes_nothing(self):
+        self.fixture["rules_failure"] = True
+        self.run_action()
+        self.assertEqual(self.mutations, [])
+
+    def test_required_checks_are_fetched_once_per_base_branch(self):
+        self.event = {}
+        self.env["GITHUB_EVENT_NAME"] = "schedule"
+        self.fixture["discovery"] = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
+            {"number": n, "isDraft": False, "closingIssuesReferences": connection([])} for n in (1, 2)]}
+        self.run_action()
+        self.assertEqual(sum("/rules/branches/" in c[1] for c in self.calls if c[:1] == ["api"]), 1)
 
     def test_review_thread_pagination_blocks_and_marker_deduplicates(self):
         self.fixture["readiness_pr"]["reviewThreads"] = connection([], more=True)
