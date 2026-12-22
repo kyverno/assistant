@@ -360,20 +360,24 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     echo "::warning::PR #$number: missing head SHA — leaving labels as-is."
     continue
   fi
+  # Set when part of the data could not be read: readiness is then unproven, so the PR loses ready-for-review (once the
+  # race guards below pass) and keeps every other label as it is.
+  unproven=""
+  gated=false
   if ! gated_count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${head_sha}&status=action_required&per_page=1" --jq '.total_count') \
     || [[ ! "$gated_count" =~ ^[0-9]+$ ]]; then
-    echo "::warning::PR #$number: could not check for workflow runs awaiting approval — leaving labels as-is."
-    continue
+    unproven="could not check for workflow runs awaiting approval"
+  elif [[ "$gated_count" -gt 0 ]]; then
+    gated=true
   fi
-  gated=false
-  [[ "$gated_count" -gt 0 ]] && gated=true
 
-  # A truncated connection means "no findings" is unproven — leave labels as-is rather than clear them.
+  # A truncated connection means "no findings" is unproven — never clear labels based on it.
   truncated=$(jq -r '
     [.labels.pageInfo.hasNextPage,
      (.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage // false),
      .reviewThreads.pageInfo.hasNextPage]
     | any' pr.json)
+  [[ -z "$unproven" && "$truncated" == "true" ]] && unproven="truncated connection"
 
   # A check still running isn't a finding — don't mark ready until it settles. No check data at all
   # (rollup absent, or empty — e.g. right after a PR opens) counts as pending too, not "clean."
@@ -391,8 +395,8 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
   # Once nothing else is pending it won't arrive by itself: a maintainer has to approve or re-run CI.
   base_ref=$(jq -r '.baseRefName // ""' pr.json)
   if [[ -z "$base_ref" ]] || ! required=$(required_checks "$base_ref"); then
-    echo "::warning::PR #$number: could not read the required checks of its base branch — leaving labels as-is."
-    continue
+    [[ -z "$unproven" ]] && unproven="could not read the required checks of its base branch"
+    required='[]'
   fi
   # A check pinned to an app only counts when that app reported it. A status context names no app, so its name decides.
   missing=$(jq -r --argjson required "$required" '
@@ -429,10 +433,10 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     continue
   fi
 
-  if [[ "$truncated" == "true" ]]; then
-    # Never clear author-action/approval labels based on a partial connection.
+  if [[ -n "$unproven" ]]; then
+    # Never clear author-action/approval labels based on partial data, and never let it keep claiming ready.
     [[ "$has_ready_label" == "true" ]] && gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label ready-for-review
-    echo "::warning::PR #$number: truncated connection — not evaluating readiness."
+    echo "::warning::PR #$number: $unproven — removed ready-for-review if present, not evaluating readiness."
     continue
   fi
 
