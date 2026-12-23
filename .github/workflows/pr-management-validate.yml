@@ -22,6 +22,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate configuration without API access
-        uses: kyverno/assistant/.github/actions/pr-management@13e1df905356d291638d8c54804ba0f8002c97bb
+        uses: kyverno/assistant/.github/actions/pr-management@75ef7c24df02c8bb2134a107506a8de88e14b1ee
         with:
           mode: validate

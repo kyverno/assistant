@@ -590,6 +590,22 @@ class AutomationTests(unittest.TestCase):
         self.run_action()
         self.assertEqual(self.mutations, [])
 
+    def test_failed_lookups_drop_only_ready_for_review(self):
+        for flag in ("rules_failure", "gated_failure"):
+            with self.subTest(flag=flag):
+                self.fixture = copy.deepcopy(self.fixture)
+                self.fixture.pop("rules_failure", None)
+                self.fixture.pop("gated_failure", None)
+                self.fixture[flag] = True
+                self.fixture["readiness_pr"]["labels"] = connection(
+                    labels("ready-for-review", "needs-author-action", "workflow-approval-required"))
+                if (self.work / "calls.jsonl").exists():
+                    (self.work / "calls.jsonl").unlink()
+                result = self.run_action()
+                self.assertEqual(self.mutations, [
+                    ["pr", "edit", "1", "--repo", "kyverno/example", "--remove-label", "ready-for-review"]])
+                self.assertIn("removed ready-for-review if present", result.stdout)
+
     def test_required_checks_are_fetched_once_per_base_branch(self):
         self.event = {}
         self.env["GITHUB_EVENT_NAME"] = "schedule"
