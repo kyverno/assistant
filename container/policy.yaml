@@ -50,6 +50,31 @@ network_policies:
       - { path: /usr/bin/git }
       - { path: /usr/lib/git-core/git-remote-https }
 
+  # The cluster helper uses a dedicated copy of curl for the pinned envtest archive.
+  cluster_assets:
+    name: cluster_assets
+    endpoints:
+      - host: github.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/kubernetes-sigs/controller-tools/releases/download/envtest-v1.36.2/**" }
+      - host: release-assets.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/**" }
+      - host: objects.githubusercontent.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: { method: GET, path: "/**" }
+    binaries:
+      - { path: /usr/local/lib/kyverno/cluster/download }
+
   # Toolchains and dependencies, for building and testing code in the sandbox (container/assistant-workspace): Go and
   # Node releases, Go modules (through the module mirror and its checksum database), npm packages, and the Kyverno CLI
   # and Chainsaw release files. Read-only (GET), and only the programs that download them may reach these hosts.

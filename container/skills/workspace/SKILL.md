@@ -26,6 +26,7 @@ download hosts for Go, Node, Go modules, npm packages and, for policy repositori
    downloads a lot, and that the first build of a large Go module can compile for 10 to 15 minutes. Then
    `cd /sandbox/<name> && source /sandbox/.toolchains/env.sh` (new shells pick this up on their own).
    If the tools do not install, report which download failed and stop; do not work around the sandbox.
+   For Kubernetes API or admission issues use the shared `cluster` skill and `kyverno-cluster`.
 2. **Reproduce first.** For an issue, find the failing command in the report and run it. For a PR, fetch it and
    run what its CI runs: `git fetch origin pull/<n>/head:pr-<n> && git switch pr-<n>`. Read the project's
    `DEVELOPMENT.md` and CI workflow for the exact commands. Run the narrowest thing that shows the problem
@@ -40,7 +41,7 @@ download hosts for Go, Node, Go modules, npm packages and, for policy repositori
    `make` target. Before editing a path, read what the repository says about it (`knowledge_for`).
 4. **Prove it.** Run the same command again, plus the tests of the package you touched, and format/vet as the
    project does. Keep a ledger in `/sandbox/ledger-<name>.md`: every command, pass or fail with the key lines, and a
-   "not verified" list for what the sandbox cannot run (cluster tests, end-to-end, other platforms). Never say
+   "not verified" list for what the sandbox cannot run (workload execution, networking, other platforms). Never say
    something passed unless you ran it and saw it pass.
 5. **Commit** with `git commit -s` (the project's CI requires a sign-off on every commit), conventional messages.
 6. **Hand it over.** If `assistant-workspace` printed "pushes go to your fork", the user turned pushing on: show them

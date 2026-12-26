@@ -7,6 +7,7 @@ on:
     paths:
       - "Makefile"
       - "container/**"
+      - "tests/cluster/**"
       - "tests/image/**"
       - ".github/workflows/container-*.yml"
   push:
@@ -14,6 +15,7 @@ on:
     paths:
       - "Makefile"
       - "container/**"
+      - "tests/cluster/**"
       - "tests/image/**"
       - ".github/workflows/container-*.yml"
 

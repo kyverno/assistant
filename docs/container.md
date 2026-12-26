@@ -50,6 +50,7 @@ Everything not listed is denied (`policy.yaml` and `providers/*.yaml`).
 | `github.com` login endpoints | Only the two device-code paths |
 | `github.com`, `codeload`, `raw.githubusercontent.com` | Read-only, for the agent's terminal, no credential |
 | Toolchain hosts (`go.dev`, `proxy.golang.org`, `nodejs.org`, `registry.npmjs.org`, and a few more) | GET only, and only for the installer's own binaries (`curl`, Go, Node). Used by `assistant-workspace`; every download is checked against the vendor's checksum |
+| [Sandbox admission tests](sandbox-cluster.md) (`kyverno-cluster`) | The dedicated downloader can GET the pinned envtest release and GitHub release assets. The helper checks its SHA-256 before extraction |
 | `github.com` `git-receive-pack`, only with `--push-to-fork` | Pushes to your own forks (and, for a maintainer, the repository they manage), nothing else. The credential is swapped in by the proxy; a hook also refuses force pushes, deletes and pushes to main |
 | `slack.com`, only with `--slack` | Posting the digest: `chat.postMessage`, `conversations.open`, `auth.test`. Nothing else, and no reading of channels |
 | `models.dev` | Read-only, for the `/model` list |

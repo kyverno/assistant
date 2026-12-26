@@ -35,6 +35,22 @@ check "the launcher prints its help" bash -c "'$TMP/launcher/assistant' --help |
 check "the provider profiles are there" bash -c "test -f '$TMP/launcher/providers/repo-github.yaml' && grep -q 'id: assistant-repo-github' '$TMP/launcher/providers/repo-github.yaml'"
 check "no provider id keeps the old prefix" bash -c "! grep -rq 'id: kyverno-' '$TMP/launcher/providers'"
 check "the image has no kyverno-workspace alias" docker run --rm --entrypoint sh "$IMAGE" -c '! test -e /usr/local/bin/kyverno-workspace && test -x /usr/local/bin/assistant-workspace'
+check "workspace recognizes Kyverno versions with or without v and requires Chainsaw" inimage <<'EOF'
+set -eu
+source /usr/local/lib/kyverno/toolchains/kyverno-tools.sh
+TOOLS="$(mktemp -d)"
+mkdir "$TOOLS/kyverno-tools"
+printf '%s\n' '#!/bin/sh' 'echo "Version: $VERSION"' > "$TOOLS/kyverno-tools/kyverno"
+chmod +x "$TOOLS/kyverno-tools/kyverno"
+ln -s /bin/true "$TOOLS/kyverno-tools/chainsaw"
+export VERSION=v1.20.0
+tc_have v1.20.0
+VERSION=1.20.0
+tc_have v1.20.0
+if tc_have v1.19.0; then exit 1; fi
+rm "$TOOLS/kyverno-tools/chainsaw"
+if tc_have v1.20.0; then exit 1; fi
+EOF
 
 echo "== both profiles are installed, with the plugins they need"
 for profile in maintainer contributor; do

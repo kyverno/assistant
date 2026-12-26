@@ -1,0 +1,220 @@
+#!/bin/bash
+# One disposable API server per assistant sandbox. No host credentials or container daemon.
+set -euo pipefail
+
+limits="API admission only. Pods never run. Networking, node and workload behavior remain unverified."
+usage() {
+  echo "Usage: kyverno-cluster up | test [CHAINSAW_DIR ...] | kubectl ARGS... | down"
+  echo "$limits"
+}
+die() { echo "$*" >&2; exit 1; }
+
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  up|down) [ "$#" = 1 ] || { usage >&2; exit 2; } ;;
+  test|kubectl) ;;
+  *) usage >&2; exit 2 ;;
+esac
+action=$1
+shift
+[ "$EUID" != 0 ] && [ ! -S /var/run/docker.sock ] && [ -d /sandbox ] || die "Use an unprivileged assistant sandbox without a Docker socket."
+umask 077
+here=/usr/local/lib/kyverno/cluster
+root=/tmp/kyverno-cluster-$UID
+mkdir -p "$root"
+[ -O "$root" ] && [ ! -L "$root" ] || die "Invalid cluster directory"
+exec 9<"$root"
+flock -n 9 || die "Another kyverno-cluster command is running"
+work=$root/session
+export KUBECONFIG="$work/kubeconfig"
+export PATH="$work/controller-tools/envtest:$PATH"
+export HOME="$work"
+
+# Match the private session argument as well as the program before signalling a saved PID.
+running() {
+  local name=$1 pid=$2
+  [[ $pid =~ ^[1-9][0-9]*$ ]] && [ -r "/proc/$pid/comm" ] &&
+    grep -qx "$name" "/proc/$pid/comm" &&
+    grep -zFq "$work/" "/proc/$pid/cmdline"
+}
+
+stop() {
+  local name pid i
+  for name in kyverno kube-apiserver etcd; do
+    [ -f "$work/$name.pid" ] || continue
+    pid=$(<"$work/$name.pid")
+    running "$name" "$pid" || continue
+    kill "$pid" 2>/dev/null || true
+    for ((i=0; i<150; i++)); do
+      running "$name" "$pid" || break
+      sleep .1
+    done
+    if running "$name" "$pid"; then die "Could not stop $name. Retry kyverno-cluster down."; fi
+  done
+  rm -rf "$work"
+}
+
+require_cluster() {
+  local name pid
+  for name in etcd kube-apiserver kyverno; do
+    [ -f "$work/$name.pid" ] || die "No cluster running. Run kyverno-cluster up first."
+    pid=$(<"$work/$name.pid")
+    running "$name" "$pid" || die "$name stopped. Run kyverno-cluster down then kyverno-cluster up."
+  done
+}
+
+wait_for() {
+  local until_time=$((SECONDS + 60)) file pid
+  until "$@" >"$work/check.log" 2>&1; do
+    for file in "$work"/*.pid; do
+      pid=$(<"$file")
+      kill -0 "$pid" 2>/dev/null || die "Server $pid exited"
+    done
+    if (( SECONDS >= until_time )); then
+      cat "$work/check.log" >&2
+      die "Timed out waiting for $*"
+    fi
+    sleep 1
+  done
+}
+
+# Policy registration is asynchronous. A connection error or a TLS failure must never count as a denial.
+denied() {
+  local response
+  if response="$(kubectl --request-timeout=5s run "$@" --labels=cluster-smoke=true --image=example.invalid/test --restart=Never 2>&1)"; then
+    echo "Expected Kyverno to deny the Pod, got $response" >&2
+    return 1
+  fi
+  if [[ "$response" != *'denied the request: Policy cluster-require-team failed: team label required'* ]]; then
+    echo "$response" >&2
+    return 1
+  fi
+  echo "Kyverno denied Pod $1 as expected (cluster-require-team)"
+}
+
+smoke() (
+  local webhook_port hook
+  webhook_port=$(<"$work/webhook-port")
+  kubectl create -f "$here/require-team.yaml"
+  trap 'kubectl delete -f "$here/require-team.yaml" --ignore-not-found' EXIT
+  wait_for denied cluster-smoke --dry-run=server
+  hook=validatingwebhookconfiguration/kyverno-resource-validating-webhook-cfg
+  kubectl get "$hook" -o json | jq -e --arg url "https://127.0.0.1:$webhook_port/" '
+    any(.webhooks[]; (.name | startswith("vpol.validate.kyverno.svc"))
+        and (.clientConfig.url | startswith($url)) and (.clientConfig.caBundle | length > 0))
+  ' >/dev/null
+  denied cluster-smoke
+  kubectl run cluster-smoke --dry-run=server --image=example.invalid/test --restart=Never --labels=cluster-smoke=true,team=dev
+)
+
+case "$action" in
+  down) stop; exit 0 ;;
+  kubectl)
+    require_cluster
+    exec kubectl --kubeconfig="$KUBECONFIG" "$@"
+    ;;
+  test)
+    require_cluster
+    echo "$limits"
+    if (( $# == 0 )); then smoke; exit 0; fi
+    command -v chainsaw >/dev/null || die "Run assistant-workspace kyverno/policies and source /sandbox/.toolchains/env.sh."
+    dirs=()
+    for dir in "$@"; do
+      [ -d "$dir" ] || die "Missing Chainsaw directory: $dir"
+      dirs+=(--test-dir "$dir")
+    done
+    exec chainsaw test --fast-namespace-deletion "${dirs[@]}"
+    ;;
+esac
+
+[ ! -e "$work" ] || die "A session exists. Run kyverno-cluster down before rebuilding."
+cd /sandbox/kyverno || die "Run assistant-workspace kyverno/kyverno first."
+command -v go >/dev/null || die "Source /sandbox/.toolchains/env.sh first."
+mkdir "$work"
+
+cleanup() {
+  local log
+  for log in "$work"/*.log; do [ ! -s "$log" ] || tail -n 5 "$log" >&2; done
+  stop
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+version=envtest-v1.36.2
+case "$(uname -m)" in
+  x86_64) arch=amd64; sha=5e99f4eef3d6f9d4dd063730299f708c98da8801f2f14d8fc762cb354f30c332 ;;
+  aarch64) arch=arm64; sha=d5eebb129f149a68f8b7bbd7b4c8e51a19f280b3bda1743c94de27f82da78d2e ;;
+  *) die "Unsupported architecture: $(uname -m)" ;;
+esac
+url="https://github.com/kubernetes-sigs/controller-tools/releases/download/$version"
+"$here/download" -fsSL --proto '=https' --retry 3 --retry-connrefused --connect-timeout 20 --max-time 240 \
+  "$url/$version-linux-$arch.tar.gz" -o "$work/assets.tgz"
+echo "$sha  $work/assets.tgz" | sha256sum -c -
+tar xzf "$work/assets.tgz" -C "$work"
+rm "$work/assets.tgz"
+export CGO_ENABLED=0
+go build -mod=readonly -p=2 -o "$work/kyverno" ./cmd/kyverno
+
+# Use private loopback ports and credentials, even if KUBECONFIG was set in the calling shell.
+read -r db_port api_port webhook_port < <(python3 -I - <<'PY'
+import socket
+sockets = [socket.socket() for _ in range(3)]
+for sock in sockets:
+    sock.bind(("127.0.0.1", 0))
+print(*(sock.getsockname()[1] for sock in sockets))
+PY
+)
+echo "$webhook_port" > "$work/webhook-port"
+api="https://127.0.0.1:$api_port"
+db="http://127.0.0.1:$db_port"
+openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=admission-test/O=system:masters \
+  -keyout "$work/client.key" -out "$work/client.crt" 2>"$work/openssl.log"
+rm "$work/openssl.log"
+openssl genrsa -out "$work/signing.key" 2048
+
+kubectl config set-cluster test --server="$api" --certificate-authority="$work/apiserver.crt"
+kubectl config set-credentials test --client-certificate="$work/client.crt" --client-key="$work/client.key"
+kubectl config set-context test --cluster=test --user=test
+kubectl config use-context test
+
+start() {
+  local name=${1##*/}
+  # The servers outlive this command and must not keep its lock or terminal open.
+  nohup "$@" 9<&- </dev/null >"$work/$name.log" 2>&1 &
+  echo "$!" > "$work/$name.pid"
+}
+
+start etcd --data-dir="$work/db" --listen-client-urls="$db" --advertise-client-urls="$db" \
+  --listen-peer-urls=http://127.0.0.1:0
+wait_for curl --noproxy 127.0.0.1 --max-time 2 -fsS "$db/health"
+
+# No controller manager to create the default ServiceAccount or maintain Service endpoints.
+start kube-apiserver --etcd-servers="$db" --bind-address=127.0.0.1 --advertise-address=127.0.0.1 \
+  --secure-port="$api_port" --cert-dir="$work" --client-ca-file="$work/client.crt" --authorization-mode=RBAC \
+  --service-cluster-ip-range=10.0.0.0/24 --endpoint-reconciler-type=none --disable-admission-plugins=ServiceAccount \
+  --service-account-issuer="$api" --service-account-key-file="$work/signing.key" \
+  --service-account-signing-key-file="$work/signing.key"
+wait_for kubectl --request-timeout=5s get --raw=/readyz
+kubectl create namespace kyverno
+kubectl create -R -f config/crds >/dev/null
+kubectl wait --for=condition=Established crd --all --timeout=60s >/dev/null
+
+export KYVERNO_NAMESPACE=kyverno KYVERNO_SERVICEACCOUNT_NAME=kyverno-admission-controller
+export KYVERNO_DEPLOYMENT=dummy KYVERNO_POD_NAME=dummy INIT_CONFIG=kyverno METRICS_CONFIG=kyverno-metrics
+start "$work/kyverno" --kubeconfig="$KUBECONFIG" --serverIP="127.0.0.1:$webhook_port" \
+  --webhookServerHost=127.0.0.1 --webhookServerPort="$webhook_port" --webhookTimeout=1 \
+  --disableMetrics --metricsHost=127.0.0.1 --controllerRuntimeMetricsAddress=0 \
+  --caSecretName=kyverno-svc.kyverno.svc.kyverno-tls-ca --tlsSecretName=kyverno-svc.kyverno.svc.kyverno-tls-pair \
+  --backgroundServiceAccountName=system:serviceaccount:kyverno:kyverno-background-controller \
+  --reportsServiceAccountName=system:serviceaccount:kyverno:kyverno-reports-controller
+wait_for kubectl --request-timeout=5s -n kyverno get secret kyverno-svc.kyverno.svc.kyverno-tls-pair -o name
+
+# The sample Chainsaw suites check the reports service account's read permissions.
+kubectl create clusterrole report-reader --verb=get,list,watch \
+  --resource=services,pods,deployments.apps,daemonsets.apps,replicasets.apps,statefulsets.apps,replicationcontrollers,jobs.batch,cronjobs.batch
+kubectl create clusterrolebinding report-reader --clusterrole=report-reader --serviceaccount=kyverno:kyverno-reports-controller
+smoke
+trap - EXIT
+echo "Cluster ready. Run kyverno-cluster test or kyverno-cluster kubectl get namespaces."
+echo "$limits"
