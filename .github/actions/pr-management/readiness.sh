@@ -397,6 +397,7 @@ fetch_pr_details() {
   [[ "$(jq -r '.author.login' one-pr.json)" == "dependabot[bot]" ]] && return 0
   if [[ "$(jq -r '.isDraft' one-pr.json)" == "true" ]]; then
     # A converted draft must not retain readiness; do not evaluate or comment on it.
+    ensure_rate_limit_budget
     for label in ready-for-review needs-author-action workflow-approval-required; do
       gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --remove-label "$label" || return 1
     done
@@ -592,6 +593,9 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     echo "PR #$number: readiness labels changed during the sweep — leaving them to the run that changed them."
     continue
   fi
+
+  # Concurrent runs can drain quota after the pre-PR check; re-check before any write.
+  ensure_rate_limit_budget
 
   if [[ -n "$unproven" ]]; then
     # Never clear author-action/approval labels based on partial data, and never let it keep claiming ready.

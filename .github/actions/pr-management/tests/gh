@@ -45,9 +45,16 @@ budget_path = os.environ.get("GH_RATE_BUDGET")
 if budget_path and args[:2] != ["api", "rate_limit"]:
     def consume(budget):
         resource = "graphql" if args[:2] == ["api", "graphql"] else "core"
-        budget[resource] = int(budget.get(resource, 0)) - 1
-        return budget[resource]
-    locked_update(budget_path, {"core": 5000, "graphql": 5000}, consume)
+        remaining = int(budget.get(resource, 0))
+        if remaining <= 0:
+            budget[resource] = 0
+            return False
+        budget[resource] = remaining - 1
+        return True
+    if not locked_update(budget_path, {"core": 5000, "graphql": 5000}, consume):
+        write_include_headers("403 Forbidden")
+        print("HTTP 403: API rate limit exceeded", file=sys.stderr)
+        sys.exit(1)
 
 # Secondary rate-limit simulation: fail the next N calls, or every call, then recover.
 state_path = Path(str(fixture_path) + ".state")

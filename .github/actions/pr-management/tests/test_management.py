@@ -1111,7 +1111,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_fifty_pr_burst_respects_rate_limit_guard(self):
         budget = self.work / "rate-budget.json"
-        budget.write_text(json.dumps({"core": 90, "graphql": 90}))
+        budget.write_text(json.dumps({"core": 160, "graphql": 160}))
         self.env["GH_RATE_BUDGET"] = str(budget)
         self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "50"
 
@@ -1145,7 +1145,7 @@ class AutomationTests(unittest.TestCase):
             shutil.rmtree(work)
             return result, mutations
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=50) as pool:
             outcomes = list(pool.map(run_one, range(1, 51)))
         mutated = skipped = 0
         for result, mutations in outcomes:
@@ -1158,7 +1158,9 @@ class AutomationTests(unittest.TestCase):
         self.assertGreater(mutated, 0)
         self.assertGreater(skipped, 0)
         remaining = json.loads(budget.read_text())
-        self.assertLess(remaining["core"], 90)
+        self.assertGreaterEqual(remaining["core"], 0)
+        self.assertGreaterEqual(remaining["graphql"], 0)
+        self.assertLess(remaining["core"], 160)
         # A sweep of 50 PRs also stops cleanly once remaining quota drops below the threshold.
         self.env.pop("GH_RATE_BUDGET", None)
         self.env["GITHUB_EVENT_NAME"] = "schedule"
