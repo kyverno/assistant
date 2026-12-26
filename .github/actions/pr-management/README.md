@@ -191,13 +191,25 @@ enough: you then own that check and no longer receive changes to it. Fields avai
 
 ## Safety and rollout
 
-Readiness checks `gh api rate_limit` before discovery and before each PR. When
-REST or GraphQL remaining quota is below `READINESS_RATE_LIMIT_THRESHOLD`
+The reusable workflow runs one readiness job per repository at a time, including
+sweeps. GitHub Actions queues up to 100 pending jobs instead of replacing the
+previous pending check. An event can wait behind a sweep; arrivals beyond the
+queue limit can still be cancelled. The queue does not cover other workflows
+using the same API quota.
+
+Readiness checks `gh api rate_limit` before each sweep discovery page, before
+each PR, and before the write phase. When REST or GraphQL remaining quota is
+below `READINESS_RATE_LIMIT_THRESHOLD`
 (default 50), the run exits 0 without failing the check so the hourly sweep can
 catch up. Secondary rate-limit responses (HTTP 403/429) are retried with
 `Retry-After` or bounded exponential backoff and jitter
 (`READINESS_RATE_LIMIT_MAX_RETRIES`, default 4); if they persist, the run still
 exits 0.
+
+When the action changes, pin the reusable workflows to a commit containing the
+fix on the assistant default branch, then update the pins in repositories that
+call them. Updating only the caller does not change the composite action
+selected by the reusable workflow.
 
 Readiness finishes label/check/thread pagination before evaluation. Missing CI
 data and pending/gated workflows are not ready; failed lookups and partial data

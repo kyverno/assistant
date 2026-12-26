@@ -182,8 +182,6 @@ else
 fi
 
 
-ensure_rate_limit_budget
-
 if [[ "$mode" == "sweep" ]]; then
 # Cheap fields only — the full payload for all ~300+ open PRs times out the GraphQL API.
 query='
@@ -220,6 +218,7 @@ echo '[]' > milestone-numbers.json
 after=""
 page=0
 while :; do
+  ensure_rate_limit_budget
   page=$((page + 1))
   if [[ -z "$after" ]]; then
     gh api graphql -f query="$query" -f search="$search" > response.json
@@ -583,9 +582,8 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     echo "::warning::PR #$number: state/draft/head changed during evaluation — leaving labels as-is."
     continue
   fi
-  # A single-PR run has its own concurrency group, so it can relabel this PR while the sweep evaluates it. If the
-  # readiness labels no longer match the sweep's snapshot, that run (or a person) acted on newer state: leave the
-  # PR to it rather than overwrite its labels with an older classification.
+  # A person or another workflow can still relabel the PR during a sweep. Don't overwrite newer labels with
+  # a classification based on the old snapshot.
   if [[ "$mode" == "sweep" ]] && ! jq -e --slurpfile snapshot pr.json '
     def managed: map(select(. == "ready-for-review" or . == "needs-author-action" or
       . == "workflow-approval-required")) | sort;
@@ -594,7 +592,7 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     continue
   fi
 
-  # Concurrent runs can drain quota after the pre-PR check; re-check before any write.
+  # Other workflows can spend the same quota, so refresh the budget before the write phase.
   ensure_rate_limit_budget
 
   if [[ -n "$unproven" ]]; then

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Offline gh protocol fixture. Unexpected calls fail closed."""
 import datetime
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -21,17 +20,6 @@ with open(os.environ["GH_CALLS"], "a") as log:
     log.write(json.dumps(raw_args) + "\n")
 
 
-def locked_update(path, default, mutator):
-    path = Path(path)
-    lock_path = Path(str(path) + ".lock")
-    with open(lock_path, "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        data = json.loads(path.read_text()) if path.exists() else default
-        result = mutator(data)
-        path.write_text(json.dumps(data))
-        return result
-
-
 def write_include_headers(status="200 OK", retry_after=None):
     if not include:
         return
@@ -41,20 +29,18 @@ def write_include_headers(status="200 OK", retry_after=None):
     sys.stdout.write("Content-Type: application/json\r\n\r\n")
 
 
-budget_path = os.environ.get("GH_RATE_BUDGET")
-if budget_path and args[:2] != ["api", "rate_limit"]:
-    def consume(budget):
-        resource = "graphql" if args[:2] == ["api", "graphql"] else "core"
-        remaining = int(budget.get(resource, 0))
-        if remaining <= 0:
-            budget[resource] = 0
-            return False
-        budget[resource] = remaining - 1
-        return True
-    if not locked_update(budget_path, {"core": 5000, "graphql": 5000}, consume):
+budget_file = os.environ.get("GH_RATE_BUDGET")
+budget = json.loads(Path(budget_file).read_text()) if budget_file else None
+if budget is not None and args[:2] != ["api", "rate_limit"]:
+    resource = "graphql" if args[:2] == ["api", "graphql"] else "core"
+    if budget[resource] == 0:
+        budget["denied"] += 1
+        Path(budget_file).write_text(json.dumps(budget))
         write_include_headers("403 Forbidden")
         print("HTTP 403: API rate limit exceeded", file=sys.stderr)
         sys.exit(1)
+    budget[resource] -= 1
+    Path(budget_file).write_text(json.dumps(budget))
 
 # Secondary rate-limit simulation: fail the next N calls, or every call, then recover.
 state_path = Path(str(fixture_path) + ".state")
@@ -88,12 +74,9 @@ def fail(message):
 
 if args[:2] == ["api", "rate_limit"]:
     sequence = fixture.get("rate_limit_sequence")
-    if budget_path:
-        def read_budget(budget):
-            return dict(budget)
-        budget = locked_update(budget_path, {"core": 5000, "graphql": 5000}, read_budget)
-        core = int(budget.get("core", 5000))
-        graphql = int(budget.get("graphql", core))
+    if budget is not None:
+        core = budget["core"]
+        graphql = budget["graphql"]
     elif sequence:
         current = sequence.pop(0)
         fixture["rate_limit_sequence"] = sequence

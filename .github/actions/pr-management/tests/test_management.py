@@ -1,4 +1,3 @@
-import concurrent.futures
 import copy
 import datetime
 import importlib.util
@@ -1109,76 +1108,51 @@ class AutomationTests(unittest.TestCase):
         self.assertNotIn("::error::", result.stdout + result.stderr)
         self.assertTrue(self.sleep_calls())
 
-    def test_fifty_pr_burst_respects_rate_limit_guard(self):
+    def test_fifty_queued_pr_events_defer_without_exhausting_quota(self):
         budget = self.work / "rate-budget.json"
-        budget.write_text(json.dumps({"core": 160, "graphql": 160}))
+        budget.write_text(json.dumps({"core": 160, "graphql": 160, "denied": 0}))
         self.env["GH_RATE_BUDGET"] = str(budget)
         self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "50"
+        self.fixture["live_pr"]["labels"] = []
 
-        def run_one(number):
-            work = ROOT / f".pr-management-burst-{uuid.uuid4().hex}"
-            (work / ".github").mkdir(parents=True)
-            (work / "bin").mkdir()
-            shutil.copyfile(ACTION / "tests/gh", work / "bin/gh")
-            (work / "bin/gh").chmod(0o755)
-            (work / "bin/sleep").write_text("#!/bin/sh\nexit 0\n")
-            (work / "bin/sleep").chmod(0o755)
-            for file in ("pr-management.json", "pr-readiness-checks.yml", "labels.yml"):
-                shutil.copyfile(CONFIG / file, work / ".github" / file)
-            fixture = {
-                "readiness_pr": dict(readiness(), number=number),
-                "live_pr": {"state": "open", "draft": False, "head": {"sha": SHA}, "labels": []},
-            }
-            (work / "fixture.json").write_text(json.dumps(fixture))
-            (work / "event.json").write_text(json.dumps({
-                "pull_request": {"number": number, "draft": False, "user": {"login": "contributor"}},
-            }))
-            env = dict(self.env, PATH=f"{work / 'bin'}:{os.environ['PATH']}",
-                       GH_FIXTURE=str(work / "fixture.json"), GH_CALLS=str(work / "calls.jsonl"),
-                       GITHUB_WORKSPACE=str(work), GITHUB_EVENT_PATH=str(work / "event.json"),
-                       GITHUB_OUTPUT=str(work / "output"), GH_RATE_BUDGET=str(budget))
-            result = subprocess.run(["python3", str(ACTION / "run.py")], env=env, cwd=work,
-                                    capture_output=True, text=True, timeout=90)
-            calls = work / "calls.jsonl"
-            logged = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
-            mutations = [call for call in logged if call[:1] == ["pr"] and call[1] in {"edit", "comment", "close"}]
-            shutil.rmtree(work)
-            return result, mutations
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=50) as pool:
-            outcomes = list(pool.map(run_one, range(1, 51)))
-        mutated = skipped = 0
-        for result, mutations in outcomes:
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn("::error::", result.stdout + result.stderr)
-            if any("--add-label" in call and "ready-for-review" in call for call in mutations):
-                mutated += 1
+        # The reusable workflow admits one job at a time. Replay its queued
+        # events against one budget; don't let a swallowed 403 count as success.
+        ready = deferred = 0
+        for number in range(1, 51):
+            self.event["pull_request"]["number"] = number
+            (self.work / "calls.jsonl").unlink(missing_ok=True)
+            result = self.run_action()
+            writes = [call for call in self.mutations if "ready-for-review" in call]
             if "skipping remaining readiness" in result.stdout:
-                skipped += 1
-        self.assertGreater(mutated, 0)
-        self.assertGreater(skipped, 0)
+                self.assertEqual(self.mutations, [])
+                deferred += 1
+            else:
+                self.assertEqual([call[2] for call in writes], [str(number)])
+                ready += 1
+
+        self.assertGreater(ready, 0)
+        self.assertGreater(deferred, 0)
         remaining = json.loads(budget.read_text())
-        self.assertGreaterEqual(remaining["core"], 0)
-        self.assertGreaterEqual(remaining["graphql"], 0)
-        self.assertLess(remaining["core"], 160)
-        # A sweep of 50 PRs also stops cleanly once remaining quota drops below the threshold.
-        self.env.pop("GH_RATE_BUDGET", None)
+        self.assertEqual(remaining["denied"], 0)
+        self.assertGreater(remaining["core"], 0)
+        self.assertGreater(remaining["graphql"], 0)
+
+    def test_sweep_defers_before_next_discovery_page(self):
         self.env["GITHUB_EVENT_NAME"] = "schedule"
-        self.fixture["rate_limit_core_remaining"] = 5000
-        self.fixture["rate_limit_graphql_remaining"] = 5000
-        self.fixture["rate_limit_sequence"] = (
-            [{"core": 5000, "graphql": 5000}] * 3 + [{"core": 4, "graphql": 4}]
-        )
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "50"
+        self.fixture["rate_limit_sequence"] = [
+            {"core": 100, "graphql": 50},
+            {"core": 100, "graphql": 49},
+        ]
         self.fixture["discovery"] = {
-            "pageInfo": {"hasNextPage": False, "endCursor": None},
-            "nodes": [{"number": n, "isDraft": False, "closingIssuesReferences": connection([])} for n in range(1, 51)],
+            "pageInfo": {"hasNextPage": True, "endCursor": "next"},
+            "nodes": [{"number": 1, "isDraft": False, "closingIssuesReferences": connection([])}],
         }
-        (self.work / "calls.jsonl").unlink(missing_ok=True)
         result = self.run_action()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        ready = [call for call in self.mutations if "--add-label" in call and "ready-for-review" in call]
-        self.assertLess(len(ready), 50)
-        self.assertNotIn("::error::", result.stdout + result.stderr)
+        self.assertIn("GraphQL remaining 49", result.stdout)
+        self.assertEqual(self.mutations, [])
+        discovery = [call for call in self.calls if any("search(query:" in arg for arg in call)]
+        self.assertEqual(len(discovery), 1)
 
 
 if __name__ == "__main__":
