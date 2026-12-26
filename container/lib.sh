@@ -122,7 +122,7 @@ repo_from_instance() {
 # What is yours across an --upgrade: memory, chat history, your repo and username, the Copilot sign-in, the model you
 # chose. Paths under the profile directory. The profile itself (skills, hooks, plugins, settings) comes from the new image.
 # shellcheck disable=SC2034  # used by the launchers that source this file
-STATE_FILES=".env config.yaml .kyverno-model-chosen mnemosyne/data memories sessions maintainer-dashboard contributor-state state.db state.db-wal state.db-shm"
+STATE_FILES=".env config.yaml .kyverno-model-chosen .kyverno-digest-date mnemosyne/data memories sessions maintainer-dashboard contributor-state state.db state.db-wal state.db-shm"
 
 # Build the image from this checkout (--build), or pull it when it is missing or --upgrade asks for the newest.
 # --org NAME (or ASSISTANT_ORG) picks the organisation pack, container/org/NAME/, to bake into a build; the default is

@@ -29,7 +29,9 @@ if [ -e "$TMP/state.db" ]; then
   for f in state.db state.db-wal state.db-shm; do [ -e "$TMP/$f" ] && cp -a "$TMP/$f" "$P/$f"; done
   echo "  restored chat history"
 fi
-[ -e "$TMP/.kyverno-model-chosen" ] && cp -a "$TMP/.kyverno-model-chosen" "$P/.kyverno-model-chosen"
+for f in .kyverno-model-chosen .kyverno-digest-date; do
+  [ -e "$TMP/$f" ] && cp -a "$TMP/$f" "$P/$f"
+done
 
 # 2. only the user's own settings from the old .env; the new image's own lines are kept
 if [ -f "$TMP/.env" ]; then

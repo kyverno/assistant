@@ -201,9 +201,10 @@ arrived since the last one; 10 to 15 PRs in merge order, each with its
 author, why it ranks there and what to do; the author-blocked PRs that
 matter; related and competing PRs; issues to look at; and what to close or
 reassign. It is the `pr-queue` ranking in a fixed form, not an
-open-ended report (the `review-digest` skill). It arrives paused; `hermes cron resume
-review-digest` turns it on, and `hermes cron edit
-review-digest --schedule "..."` changes the timing. Each run
+open-ended report (the `review-digest` skill). In the sandbox, use
+`assistant --slack` to enable the digest or change its time and destination.
+On a [host install](host-install.md), use `hermes cron resume review-digest`
+and `hermes cron edit review-digest --schedule "..."`. Each run
 remembers its own last output, so the digest says what changed rather than
 repeating the whole list every morning.
 

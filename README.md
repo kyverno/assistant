@@ -603,10 +603,10 @@ Everything each assistant can do, in detail: [`docs/capabilities.md`](docs/capab
 the proxy with `policy_denied`); REST and GraphQL mutations refused; the safety hooks; the memory plugin with the network off;
 the dashboard; GitHub Copilot sign-in and a model reply; state kept across `--upgrade`. The deterministic maintainer tools were
 also run against several repositories that are not Kyverno's, with only a pack.
+A scheduled review digest generated with GitHub Copilot reached a private Slack channel.
 
 **Not verified yet:** a full conversation on a non-Kyverno repository; a real reply from Anthropic, OpenAI or NVIDIA keys (the
-request reaches them with the key swapped in); a real Slack post and a full model-driven digest (the schedule, the gateway and the delivery path were checked with a placeholder token); the contributor assistant on a project
-other than Kyverno.
+request reaches them with the key swapped in); the contributor assistant on a project other than Kyverno.
 
 **Limits to know about:**
 

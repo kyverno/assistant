@@ -56,6 +56,42 @@ PYEOF"
 check "the engine in the image cannot be changed by the agent" docker run --rm --entrypoint sh "$IMAGE" -c '! test -w /opt/kyverno/engine/repo_engine/queue_tools.py'
 check "contributor has its plugin" inimage <<<"$PRELUDE; test -f \$HERMES_HOME/profiles/contributor/plugins/contributor/plugin.yaml"
 
+echo "== scheduled Slack digest"
+check "the maintainer runs the CLI once per weekday, including a late wake-up" inimage --network none <<'EOF'
+set -eu
+profile=$HERMES_HOME/profiles/maintainer
+touch "$profile/.kyverno-user-setup"
+printf '%s\n' SLACK_HOME_CHANNEL=U00000001 SLACK_DIGEST_TIME=08:09 SLACK_DIGEST_TZ=Asia/Kolkata >> "$profile/.env"
+export SLACK_BOT_TOKEN=placeholder
+
+# Run one tick per start, with the image's real time zone data and no external requests.
+date() { command date -d "$NOW UTC" "$@"; }
+hermes() { echo "$*" >> /tmp/calls; }
+sleep() { wait; exit 0; }
+export -f date hermes sleep
+tick() {
+  NOW="$1" kyverno-digest
+  test "$(grep -Fxc -- '-p maintainer cron run review-digest' /tmp/calls)" = "$2"
+}
+: > /tmp/calls
+tick '2026-12-24 02:39' 0  # still signing in
+echo COPILOT_GITHUB_TOKEN=placeholder >> "$profile/.env"
+tick '2026-12-25 02:38' 0  # Friday, 08:08 local
+tick '2026-12-25 02:39' 1
+grep -Fxq -- '-p maintainer cron edit review-digest --schedule 09 08 * * 1-5 --deliver slack' /tmp/calls
+grep -Fxq -- '-p maintainer cron resume review-digest' /tmp/calls
+tick '2026-12-25 03:00' 1  # restart
+tick '2026-12-26 02:39' 1  # Saturday
+tick '2026-12-27 02:39' 1  # Sunday
+tick '2026-12-28 04:40' 1  # too late
+(
+  flock -n 7
+  tick '2026-12-29 02:39' 1  # previous run still active
+) 7<> "$profile/.kyverno-digest-date"
+tick '2026-12-29 03:39' 2  # woke up an hour late
+! grep -q 'gateway run' /tmp/calls
+EOF
+
 echo "== the organisation pack"
 check "repo_pack reads the pack from the image" inimage <<<"$PRELUDE
 HERMES_HOME=\$HERMES_HOME/profiles/maintainer \$PY -I - <<'PYEOF'
