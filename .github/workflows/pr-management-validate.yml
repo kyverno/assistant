@@ -1,8 +1,7 @@
 # Reusable workflow: checks the calling repository's pr-management configuration. Read-only, needs no token and
 # never runs code from the proposed change, so it is safe on pull requests from forks. See docs/adopting-actions.md.
 #
-# The action is referenced by full path and commit because a local `./` path would resolve in the caller's checkout.
-# That commit is always older than this file's own; move it when the action changes.
+# `$/` selects the action at this workflow's exact commit, not the checkout under validation.
 name: PR management configuration check (reusable)
 
 on:
@@ -22,6 +21,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate configuration without API access
-        uses: kyverno/assistant/.github/actions/pr-management@75ef7c24df02c8bb2134a107506a8de88e14b1ee
+        uses: $/.github/actions/pr-management
         with:
           mode: validate

@@ -3,8 +3,7 @@
 # trusted default-branch checkout, the concurrency groups, the least-privilege token of each mode and the
 # preview/live decision. See docs/adopting-actions.md.
 #
-# The action is referenced by full path and commit because a local `./` path would resolve in the caller's checkout.
-# That commit is always older than this file's own; move it when the action changes.
+# `$/` resolves the action at this reusable workflow's exact commit, not in the calling repository's checkout.
 name: PR management (reusable)
 
 on:
@@ -61,7 +60,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Path labels and merge conflicts
-        uses: kyverno/assistant/.github/actions/pr-management@75ef7c24df02c8bb2134a107506a8de88e14b1ee
+        uses: $/.github/actions/pr-management
         with:
           mode: labels
           dry-run: ${{ env.DRY_RUN }}
@@ -85,7 +84,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Sync label metadata
-        uses: kyverno/assistant/.github/actions/pr-management@75ef7c24df02c8bb2134a107506a8de88e14b1ee
+        uses: $/.github/actions/pr-management
         with:
           mode: sync-labels
           dry-run: ${{ env.DRY_RUN }}
@@ -114,7 +113,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Readiness classification
-        uses: kyverno/assistant/.github/actions/pr-management@75ef7c24df02c8bb2134a107506a8de88e14b1ee
+        uses: $/.github/actions/pr-management
         with:
           mode: readiness
           dry-run: ${{ env.DRY_RUN }}
@@ -139,7 +138,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - name: Stale handling and reviewer reminders
-        uses: kyverno/assistant/.github/actions/pr-management@75ef7c24df02c8bb2134a107506a8de88e14b1ee
+        uses: $/.github/actions/pr-management
         with:
           mode: stale
           dry-run: ${{ env.DRY_RUN }}

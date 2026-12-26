@@ -7,29 +7,43 @@ eval "_common_gh() $(declare -f gh | tail -n +2)"
 
 READINESS_RATE_LIMIT_THRESHOLD="${READINESS_RATE_LIMIT_THRESHOLD:-50}"
 READINESS_RATE_LIMIT_MAX_RETRIES="${READINESS_RATE_LIMIT_MAX_RETRIES:-4}"
-[[ "$READINESS_RATE_LIMIT_THRESHOLD" =~ ^[0-9]+$ ]] || READINESS_RATE_LIMIT_THRESHOLD=50
-[[ "$READINESS_RATE_LIMIT_MAX_RETRIES" =~ ^[0-9]+$ ]] || READINESS_RATE_LIMIT_MAX_RETRIES=4
+[[ "$READINESS_RATE_LIMIT_THRESHOLD" =~ ^[0-9]{1,9}$ ]] || READINESS_RATE_LIMIT_THRESHOLD=50
+[[ "$READINESS_RATE_LIMIT_MAX_RETRIES" =~ ^[0-9]{1,9}$ ]] || READINESS_RATE_LIMIT_MAX_RETRIES=4
+READINESS_RATE_LIMIT_THRESHOLD=$((10#$READINESS_RATE_LIMIT_THRESHOLD))
+READINESS_RATE_LIMIT_MAX_RETRIES=$((10#$READINESS_RATE_LIMIT_MAX_RETRIES))
 
 rate_limit_skip() {
-  echo "GitHub API remaining quota is low or a secondary rate limit persisted; skipping remaining readiness work so the hourly sweep can catch up."
+  echo "GitHub API quota is unavailable or low; skipping remaining readiness work so the hourly sweep can catch up."
   exit 0
 }
 trap 'if [[ -f .rate-limit-exhausted ]]; then rate_limit_skip; fi' USR1
 
-is_secondary_rate_limit() {
-  local text="$1"
-  [[ "$text" == *[Ss]econdary\ rate\ limit* ]] && return 0
-  [[ "$text" == *API\ rate\ limit\ exceeded* ]] && return 0
-  [[ "$text" == *HTTP\ 429* ]] && return 0
-  [[ "$text" == *HTTP\ 403* && "$text" == *[Rr]ate\ limit* ]] && return 0
-  return 1
+rate_limit_kind() {
+  local hdrfile="$1" outfile="$2" errfile="$3" endpoint="$4" status details
+  status=$(awk 'NR == 1 {print $2}' "$hdrfile")
+  # Only the last JSON response can explain a paginated request failure. Earlier page data is not an error.
+  details=$(jq -rs 'last | objects | [.message, (.errors[]? | objects | .type, .message)]
+    | map(strings) | join("\n")' "$outfile" 2>/dev/null) || details=""
+  details+=$'\n'$(cat "$errfile")
+  if [[ "$details" == *RATE_LIMITED* ||
+    "$details" =~ API\ rate\ limit\ (already\ )?exceeded ]]; then
+    echo primary
+  elif [[ "$status" == 403 || "$status" == 429 ||
+    ( "$status" == 200 && "$endpoint" == graphql && "$details" == *[Ss]econdary\ rate\ limit* ) ]] &&
+    grep -qiE '^x-ratelimit-remaining:[[:space:]]*0[[:space:]]*$' "$hdrfile"; then
+    echo primary
+  elif [[ "$status" == 429 || "$details" == *HTTP\ 429* ||
+    "$details" == *[Ss]econdary\ rate\ limit* ]]; then
+    echo secondary
+  fi
 }
 
 retry_after_seconds() {
-  local text="$1" fallback="$2" parsed jitter
-  parsed=$(printf '%s\n' "$text" | sed -n 's/.*[Rr]etry-[Aa]fter:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
-  if [[ "$parsed" =~ ^[0-9]+$ ]]; then
-    printf '%s\n' "$parsed"
+  local hdrfile="$1" fallback="$2" parsed jitter
+  parsed=$(awk 'tolower($1) == "retry-after:" && $2 ~ /^[0-9]+$/ {print $2; exit}' "$hdrfile")
+  if [[ -n "$parsed" ]]; then
+    # A delay above the retry budget defers the run rather than sleeping while holding the queue.
+    if [[ ${#parsed} -gt 9 ]]; then echo 301; else echo "$((10#$parsed))"; fi
     return 0
   fi
   jitter=$((RANDOM % 3))
@@ -44,10 +58,10 @@ split_gh_include() {
   : > "$body"
   while IFS= read -r line || [[ -n "$line" ]]; do
     line=${line%$'\r'}
-    if [[ "$line" == HTTP/* ]]; then
+    if [[ "$line" =~ ^HTTP/[0-9.]+[[:blank:]][1-5][0-9]{2}([[:blank:]]|$) ]]; then
       saw_http=1
       in_headers=1
-      printf '%s\n' "$line" >> "$hdr"
+      printf '%s\n' "$line" > "$hdr"
       continue
     fi
     if (( in_headers )); then
@@ -83,10 +97,10 @@ run_gh_once() {
     command gh "${api_args[@]}" >"$raw" 2>"$errfile" || status=$?
     split_gh_include "$raw" "$hdrfile" "$outfile"
     rm -f -- "$raw"
-    if [[ "$status" -eq 0 && " ${api_args[*]} " == *" graphql "* ]]; then
+    if [[ "$status" -eq 0 && "${2:-}" == graphql ]]; then
       if ! jq -e '(.errors == null or (.errors | length == 0)) and
         (.data | type == "object")' "$outfile" > /dev/null; then
-        echo "::error::Incomplete GraphQL response" >&2
+        echo "::error::Incomplete GraphQL response" >> "$errfile"
         status=1
       fi
     fi
@@ -98,8 +112,8 @@ run_gh_once() {
 }
 
 gh() {
-  local attempt=0 status pause errfile outfile hdrfile err headers
-  local delay=1
+  local attempt=0 status pause errfile outfile hdrfile limit
+  local delay=60
   errfile=$(mktemp)
   outfile=$(mktemp)
   hdrfile=$(mktemp)
@@ -112,27 +126,31 @@ gh() {
       rm -f -- "$outfile" "$errfile" "$hdrfile"
       return 0
     fi
-    err=$(cat "$errfile")
-    headers=$(cat "$hdrfile")
-    cat "$errfile" >&2
-    if ! is_secondary_rate_limit "$err $headers $(cat "$outfile")"; then
+    limit=$(rate_limit_kind "$hdrfile" "$outfile" "$errfile" "${2:-}")
+    if [[ -z "$limit" ]]; then
+      cat "$errfile" >&2
       cat "$outfile"
       rm -f -- "$outfile" "$errfile" "$hdrfile"
       return "$status"
     fi
-    if (( attempt >= READINESS_RATE_LIMIT_MAX_RETRIES )); then
-      echo "::warning::GitHub API rate limit persisted after ${READINESS_RATE_LIMIT_MAX_RETRIES} retries; skipping remaining readiness work so the hourly sweep can catch up." >&2
-      : > .rate-limit-exhausted
-      rm -f -- "$outfile" "$errfile" "$hdrfile"
-      kill -USR1 $$ 2>/dev/null || true
-      return "$status"
+    # Do not retry primary exhaustion, high-level gh commands without headers, or writes against stale state.
+    if [[ "$limit" == secondary && "$1" == api && "${2:-}" != --method &&
+      "${allow_secondary_retry:-true}" == true ]] &&
+      (( attempt < READINESS_RATE_LIMIT_MAX_RETRIES )); then
+      pause=$(retry_after_seconds "$hdrfile" "$delay")
+      if (( pause <= 300 )); then
+        attempt=$((attempt + 1))
+        echo "GitHub secondary rate limit; retry ${attempt}/${READINESS_RATE_LIMIT_MAX_RETRIES} after ${pause}s." >&2
+        sleep "$pause"
+        if (( delay < 240 )); then delay=$((delay * 2)); fi
+        continue
+      fi
     fi
-    pause=$(retry_after_seconds "$headers"$'\n'"$err" "$delay")
-    echo "GitHub secondary rate limit; retry $((attempt + 1))/${READINESS_RATE_LIMIT_MAX_RETRIES} after ${pause}s." >&2
-    sleep "$pause"
-    delay=$((delay * 2))
-    if (( delay > 32 )); then delay=32; fi
-    attempt=$((attempt + 1))
+    echo "::warning::GitHub ${limit} rate limit; deferring the remaining readiness work." >&2
+    : > .rate-limit-exhausted
+    rm -f -- "$outfile" "$errfile" "$hdrfile"
+    kill -USR1 $$ 2>/dev/null || true
+    return "$status"
   done
 }
 
@@ -479,6 +497,13 @@ required_checks() {
       | unique' pr.json
 }
 
+fetch_comment_bodies() {
+  # The live PR was already checked. Defer instead of sleeping and writing based on that stale snapshot.
+  local allow_secondary_retry=false
+  # Extract bodies after splitting HTTP headers; a Markdown code block can contain an HTTP status line.
+  gh api "repos/${GITHUB_REPOSITORY}/issues/$1/comments" --paginate | jq -r '.[].body'
+}
+
 fetch_failures=0
 NUDGE_WINDOW_DAYS=7
 # Each PR is fetched just before it is evaluated, not all up front, so a sweep never acts on a snapshot taken
@@ -575,6 +600,9 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     gated_reason="$gated_count workflow run(s) awaiting approval"
   fi
 
+  # Refresh the budget before the live-state check: quota lookup can back off while the head changes.
+  ensure_rate_limit_budget
+
   # Do not clear labels or report readiness for data from a head that changed during pagination.
   gh api "repos/${GITHUB_REPOSITORY}/pulls/$number" > live-pr.json
   if ! jq -e --arg head "$head_sha" \
@@ -591,9 +619,6 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
     echo "PR #$number: readiness labels changed during the sweep — leaving them to the run that changed them."
     continue
   fi
-
-  # Other workflows can spend the same quota, so refresh the budget before the write phase.
-  ensure_rate_limit_budget
 
   if [[ -n "$unproven" ]]; then
     # Never clear author-action/approval labels based on partial data, and never let it keep claiming ready.
@@ -625,7 +650,7 @@ for number in $(jq -r '.[]' qualifying-numbers.json); do
         infra_marker="<!-- pr-readiness-check-infra: $(printf '%s' "$infra_message" | sha1sum | cut -c1-12) -->"
       fi
       if [[ "$infra_finding" != "[]" || "$nudge_target" != "null" ]]; then
-        gh api "repos/${GITHUB_REPOSITORY}/issues/$number/comments" --paginate --jq '.[].body' > comments.txt
+        fetch_comment_bodies "$number" > comments.txt
       fi
       [[ "$has_label" == "true" ]] && gh pr edit "$number" --repo "${GITHUB_REPOSITORY}" --remove-label "needs-author-action"
       [[ "$has_ready_label" == "false" ]] && gh pr edit "$number" --repo "${GITHUB_REPOSITORY}" --add-label "ready-for-review"
@@ -662,7 +687,7 @@ ${nudge_quote}This PR is ready for review and that comment has had no reply or p
   # Fetched to a file first, then searched — piping straight into `grep -q` would let grep close the
   # pipe on an early match, SIGPIPE-ing gh mid-fetch and (with pipefail) reporting failure even though
   # the marker was genuinely found.
-  gh api "repos/${GITHUB_REPOSITORY}/issues/$number/comments" --paginate --jq '.[].body' > comments.txt
+  fetch_comment_bodies "$number" > comments.txt
   already_reported=false
   grep -qF -- "$marker" comments.txt && already_reported=true
 

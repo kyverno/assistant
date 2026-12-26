@@ -627,6 +627,13 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(any(call[:2] == ["pr", "comment"] for call in self.mutations))
         self.assertTrue(any("--paginate" in call for call in self.calls))
 
+    def test_http_example_in_paginated_comment_does_not_hide_marker(self):
+        marker = self.blocked_by_unresolved_thread()
+        self.fixture["comment_pages"] = ["unrelated earlier comment", f"HTTP/2.0 200 OK\n{marker}"]
+        self.run_action()
+        self.assertTrue(any("needs-author-action" in call for call in self.mutations))
+        self.assertFalse(any(call[:2] == ["pr", "comment"] for call in self.mutations))
+
     def blocked_by_unresolved_thread(self):
         self.fixture["readiness_pr"]["reviewThreads"] = connection([], more=True)
         self.fixture["thread_page"] = connection([{
@@ -1097,16 +1104,60 @@ class AutomationTests(unittest.TestCase):
     def test_http_429_rate_limit_retries_and_succeeds(self):
         self.fixture["secondary_rate_limit_failures"] = 1
         self.fixture["secondary_rate_limit_status"] = 429
+        self.fixture["secondary_rate_limit_target"] = "/actions/runs"
         self.run_action()
         self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        self.assertGreaterEqual(int(self.sleep_calls()[0]), 60)
+
+    def test_primary_quota_failure_defers_without_retrying(self):
+        for protocol in ("rest", "graphql", "graphql-secondary"):
+            with self.subTest(protocol=protocol):
+                self.fixture["primary_rate_limit"] = protocol
+                result = self.run_action()
+                self.assertIn("primary rate limit", result.stderr)
+                self.assertNotIn("::error::", result.stdout + result.stderr)
+                self.assertEqual(self.sleep_calls(), [])
+                self.assertEqual(self.mutations, [])
+
+    def test_rate_limited_write_is_not_replayed(self):
+        self.fixture.update(secondary_rate_limit_failures=1, secondary_rate_limit_target="edit")
+        result = self.run_action()
+        self.assertIn("deferring the remaining readiness work", result.stderr)
+        self.assertEqual(len(self.mutations), 1)
+        self.assertEqual(self.sleep_calls(), [])
+
+    def test_long_secondary_cooldown_defers_without_sleeping(self):
+        self.fixture.update(secondary_rate_limit_failures=1, secondary_retry_after=3600)
+        result = self.run_action()
+        self.assertIn("deferring the remaining readiness work", result.stderr)
+        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.sleep_calls(), [])
+
+    def test_rate_limited_comment_lookup_defers_before_labelling(self):
+        self.blocked_by_unresolved_thread()
+        self.fixture.update(secondary_rate_limit_failures=1, secondary_rate_limit_target="/comments")
+        result = self.run_action()
+        self.assertIn("deferring the remaining readiness work", result.stderr)
+        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.sleep_calls(), [])
+
+    def test_low_quota_before_write_leaves_labels_alone(self):
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "08"
+        self.fixture["rate_limit_sequence"] = [
+            {"core": 8, "graphql": 8},
+            {"core": 7, "graphql": 8},
+        ]
+        result = self.run_action()
+        self.assertIn("REST remaining 7 is below 8", result.stdout)
+        self.assertEqual(self.mutations, [])
 
     def test_secondary_rate_limit_exits_cleanly_after_max_retries(self):
-        self.env["READINESS_RATE_LIMIT_MAX_RETRIES"] = "2"
+        self.env["READINESS_RATE_LIMIT_MAX_RETRIES"] = "02"
         self.fixture["secondary_rate_limit_always"] = True
         result = self.run_action()
         self.assertEqual(self.mutations, [])
         self.assertNotIn("::error::", result.stdout + result.stderr)
-        self.assertTrue(self.sleep_calls())
+        self.assertEqual(len(self.sleep_calls()), 2)
 
     def test_fifty_queued_pr_events_defer_without_exhausting_quota(self):
         budget = self.work / "rate-budget.json"

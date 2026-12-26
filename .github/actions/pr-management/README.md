@@ -197,19 +197,20 @@ previous pending check. An event can wait behind a sweep; arrivals beyond the
 queue limit can still be cancelled. The queue does not cover other workflows
 using the same API quota.
 
-Readiness checks `gh api rate_limit` before each sweep discovery page, before
-each PR, and before the write phase. When REST or GraphQL remaining quota is
-below `READINESS_RATE_LIMIT_THRESHOLD`
-(default 50), the run exits 0 without failing the check so the hourly sweep can
-catch up. Secondary rate-limit responses (HTTP 403/429) are retried with
-`Retry-After` or bounded exponential backoff and jitter
-(`READINESS_RATE_LIMIT_MAX_RETRIES`, default 4); if they persist, the run still
-exits 0.
+For non-draft PR classification, readiness rechecks the API budget before each
+sweep discovery page, before each PR, and before verifying live state for
+writes. Below `READINESS_RATE_LIMIT_THRESHOLD` (default 50) or on a primary
+rate-limit response, classification defers to the hourly sweep. Eligible reads
+retry secondary limits with `Retry-After` or exponential backoff starting at
+60 seconds with jitter (`READINESS_RATE_LIMIT_MAX_RETRIES`, default 4).
+A cooldown over five minutes, a throttled write, or a throttled comment lookup
+after the live-state check defers instead of retrying against older state.
+Draft-transition label cleanup is separate from this policy and the sweep.
 
-When the action changes, pin the reusable workflows to a commit containing the
-fix on the assistant default branch, then update the pins in repositories that
-call them. Updating only the caller does not change the composite action
-selected by the reusable workflow.
+The PR management reusable workflows load the action at their own exact commit
+using GitHub.com's `$/` syntax (runner v2.336.0 or later). To deploy an action
+change, update the downstream caller to a trusted Assistant commit containing
+the fix; there is no separate nested action pin to update.
 
 Readiness finishes label/check/thread pagination before evaluation. Missing CI
 data and pending/gated workflows are not ready; failed lookups and partial data
