@@ -3,11 +3,14 @@ package cli
 import (
 	"errors"
 	"os"
+	"runtime"
 	"slices"
 
 	"github.com/spf13/cobra"
 
+	"github.com/kyverno/assistant/internal/config"
 	"github.com/kyverno/assistant/internal/launcher"
+	"github.com/kyverno/assistant/internal/run"
 	"github.com/kyverno/assistant/internal/sys"
 	"github.com/kyverno/assistant/internal/version"
 )
@@ -16,8 +19,9 @@ func newRun(r sys.Runner) *cobra.Command {
 	return &cobra.Command{
 		Use:   "run [launcher options]",
 		Short: "Start the assistant (pulls the image, sets up the sandbox, and opens the chat)",
-		Long: `Start the assistant. kai runs the launcher that ships in the image, so the launcher and the image always come from the
-same release. Every option goes to the launcher; ` + "`kai run --help`" + ` lists them. Common ones:
+		Long: `Start the assistant. kai does the work the bash launcher used to do: Docker and OpenShell checks, provider
+profiles, the GitHub token, the sandbox, its network policy, and the chat. Every option matches the launcher;
+` + "`kai run --help`" + ` lists them. Common ones:
 
   --profile maintainer|contributor   which assistant
   --image IMAGE                      the image (default: the one released with kai, or $ASSISTANT_IMAGE)
@@ -27,7 +31,7 @@ same release. Every option goes to the launcher; ` + "`kai run --help`" + ` list
 		Example:            "  kai run --profile maintainer\n  kai run --upgrade",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLauncher(cmd, r, args)
+			return runAssistant(cmd, r, args)
 		},
 	}
 }
@@ -38,7 +42,7 @@ func newInit(r sys.Runner) *cobra.Command {
 		Short:              "Write your organisation pack by answering questions (needs gh and python3)",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLauncher(cmd, r, append([]string{"init"}, args...))
+			return runLauncher(cmd, r, append([]string{"init"}, args...), nil)
 		},
 	}
 }
@@ -49,13 +53,32 @@ func newSetup(r sys.Runner) *cobra.Command {
 		Short:              "See what a repository lacks (pack, PR automation) and set it up (needs gh and python3)",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLauncher(cmd, r, append([]string{"setup"}, args...))
+			return runLauncher(cmd, r, append([]string{"setup"}, args...), nil)
 		},
 	}
 }
 
+func runAssistant(cmd *cobra.Command, r sys.Runner, args []string) error {
+	flags, err := run.Parse(args)
+	if err != nil {
+		return err
+	}
+	cfgPath, _ := config.Path()
+	h := run.Host{
+		Runner: r, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Prompt: run.NewTTY(),
+		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, ConfigPath: cfgPath, CLIVersion: version.Version,
+		CLIArgs: args,
+	}
+	err = run.Execute(cmd.Context(), h, flags)
+	if plan, ok := run.FallbackPlan(err); ok {
+		return runLauncher(cmd, r, plan.Args, plan.Env)
+	}
+	return err
+}
+
 // runLauncher copies the launcher out of the image (cached per image) and replaces kai with it.
-func runLauncher(cmd *cobra.Command, r sys.Runner, args []string) error {
+// `kai init`, `kai setup` and `kai run --no-openshell` still use it for one release.
+func runLauncher(cmd *cobra.Command, r sys.Runner, args []string, extraEnv []string) error {
 	if slices.Contains(args, "--build") {
 		return errors.New("--build needs a clone of kyverno/assistant: run `make run ARGS=...` there instead")
 	}
@@ -67,6 +90,7 @@ func runLauncher(cmd *cobra.Command, r sys.Runner, args []string) error {
 	if err != nil {
 		return err
 	}
-	env := append(os.Environ(), "ASSISTANT_IMAGE="+img)
+	env := append(os.Environ(), extraEnv...)
+	env = append(env, "ASSISTANT_IMAGE="+img)
 	return launcher.Exec(path, args, env)
 }

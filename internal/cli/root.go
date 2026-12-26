@@ -29,7 +29,7 @@ func New(argv0 string) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runLauncher(cmd, r, nil)
+			return runAssistant(cmd, r, nil)
 		},
 	}
 	root.AddCommand(newRun(r), newInit(r), newSetup(r), newVersion(r), newDoctor(r))
