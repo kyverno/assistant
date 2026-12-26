@@ -527,12 +527,22 @@ func (s *session) acquireGitHubToken(ctx context.Context) (string, error) {
 	return pat, nil
 }
 
+// githubUserAgent is the stable User-Agent GitHub requires on API requests.
+// Other clients in this repo use the same product name (kyverno-assistant).
+const githubUserAgent = "kyverno-assistant"
+
+func setGitHubHeaders(req *http.Request, token string) {
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", githubUserAgent)
+	req.Header.Set("Accept", "application/vnd.github+json")
+}
+
 func (s *session) githubStatus(ctx context.Context, token, url string) int {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	setGitHubHeaders(req, token)
 	resp, err := s.h.http().Do(req)
 	if err != nil {
 		return 0
@@ -547,7 +557,7 @@ func (s *session) tokenLogin(ctx context.Context, token string) string {
 	if err != nil {
 		return ""
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	setGitHubHeaders(req, token)
 	resp, err := s.h.http().Do(req)
 	if err != nil {
 		return ""

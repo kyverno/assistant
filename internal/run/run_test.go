@@ -533,6 +533,49 @@ func TestRunUpgradeSaveFails(t *testing.T) {
 	}
 }
 
+type githubUARecorder struct {
+	inner httpFake
+	ua    map[string]string
+}
+
+func (g *githubUARecorder) Do(req *http.Request) (*http.Response, error) {
+	if strings.Contains(req.URL.Host, "api.github.com") {
+		if g.ua == nil {
+			g.ua = map[string]string{}
+		}
+		g.ua[req.URL.Path] = req.Header.Get("User-Agent")
+	}
+	return g.inner.Do(req)
+}
+
+func TestGitHubAPIUserAgent(t *testing.T) {
+	r := healthyRunner()
+	r.providers = map[string]bool{}
+	r.missing = map[string]bool{"gh": true}
+	h, stdout, _ := testHost(t, r)
+	h.Prompt = &nopPrompt{secrets: []string{"ghp_test"}}
+	h.Getenv = func(k string) string {
+		if k == "ASSISTANT_REPO" {
+			return "kyverno/assistant"
+		}
+		if k == "ASSISTANT_SKIP_SLACK" {
+			return "1"
+		}
+		return ""
+	}
+	rec := &githubUARecorder{inner: httpFake{code: 200, login: "alice"}}
+	h.HTTP = rec
+	if err := Execute(context.Background(), h, Flags{Profile: "maintainer", NoAttach: true}); err != nil {
+		t.Fatalf("%v\n%s", err, stdout.String())
+	}
+	if rec.ua["/repos/kyverno/assistant"] != githubUserAgent {
+		t.Fatalf("repos User-Agent: %q", rec.ua["/repos/kyverno/assistant"])
+	}
+	if rec.ua["/user"] != githubUserAgent {
+		t.Fatalf("user User-Agent: %q", rec.ua["/user"])
+	}
+}
+
 func TestRunFirstToken(t *testing.T) {
 	r := healthyRunner()
 	r.providers = map[string]bool{}
