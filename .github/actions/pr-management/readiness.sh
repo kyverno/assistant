@@ -36,35 +36,98 @@ retry_after_seconds() {
   printf '%s\n' "$((fallback + jitter))"
 }
 
+# gh api --include writes CRLF headers, a blank line, then the body. Paginated
+# responses repeat that block per page. Callers still receive body-only stdout.
+split_gh_include() {
+  local raw="$1" hdr="$2" body="$3" line in_headers=0 saw_http=0
+  : > "$hdr"
+  : > "$body"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line=${line%$'\r'}
+    if [[ "$line" == HTTP/* ]]; then
+      saw_http=1
+      in_headers=1
+      printf '%s\n' "$line" >> "$hdr"
+      continue
+    fi
+    if (( in_headers )); then
+      if [[ -z "$line" ]]; then
+        in_headers=0
+      else
+        printf '%s\n' "$line" >> "$hdr"
+      fi
+      continue
+    fi
+    printf '%s\n' "$line" >> "$body"
+  done < "$raw"
+  if (( ! saw_http )); then
+    cat "$raw" > "$body"
+    : > "$hdr"
+  fi
+}
+
+run_gh_once() {
+  local outfile="$1" errfile="$2" hdrfile="$3"
+  shift 3
+  local status=0 raw a has_include=0
+  local -a api_args
+  if [[ "${1:-}" == "api" ]]; then
+    api_args=("$@")
+    for a in "${api_args[@]}"; do
+      [[ "$a" == "--include" || "$a" == "-i" || "$a" == --include=* ]] && has_include=1
+    done
+    (( has_include )) || api_args=(api --include "${api_args[@]:1}")
+    raw=$(mktemp)
+    # Bypass the common GraphQL wrapper: --include prefixes headers, which would
+    # fail its JSON check. Validate the split body with the same rule instead.
+    command gh "${api_args[@]}" >"$raw" 2>"$errfile" || status=$?
+    split_gh_include "$raw" "$hdrfile" "$outfile"
+    rm -f -- "$raw"
+    if [[ "$status" -eq 0 && " ${api_args[*]} " == *" graphql "* ]]; then
+      if ! jq -e '(.errors == null or (.errors | length == 0)) and
+        (.data | type == "object")' "$outfile" > /dev/null; then
+        echo "::error::Incomplete GraphQL response" >&2
+        status=1
+      fi
+    fi
+    return "$status"
+  fi
+  : > "$hdrfile"
+  _common_gh "$@" >"$outfile" 2>"$errfile" || status=$?
+  return "$status"
+}
+
 gh() {
-  local attempt=0 status pause errfile outfile err
+  local attempt=0 status pause errfile outfile hdrfile err headers
   local delay=1
   errfile=$(mktemp)
   outfile=$(mktemp)
+  hdrfile=$(mktemp)
   while :; do
     status=0
-    _common_gh "$@" >"$outfile" 2>"$errfile" || status=$?
+    run_gh_once "$outfile" "$errfile" "$hdrfile" "$@" || status=$?
     if [[ "$status" -eq 0 ]]; then
       cat "$outfile"
       cat "$errfile" >&2
-      rm -f -- "$outfile" "$errfile"
+      rm -f -- "$outfile" "$errfile" "$hdrfile"
       return 0
     fi
     err=$(cat "$errfile")
+    headers=$(cat "$hdrfile")
     cat "$errfile" >&2
-    if ! is_secondary_rate_limit "$err $(cat "$outfile")"; then
+    if ! is_secondary_rate_limit "$err $headers $(cat "$outfile")"; then
       cat "$outfile"
-      rm -f -- "$outfile" "$errfile"
+      rm -f -- "$outfile" "$errfile" "$hdrfile"
       return "$status"
     fi
     if (( attempt >= READINESS_RATE_LIMIT_MAX_RETRIES )); then
       echo "::warning::GitHub API rate limit persisted after ${READINESS_RATE_LIMIT_MAX_RETRIES} retries; skipping remaining readiness work so the hourly sweep can catch up." >&2
       : > .rate-limit-exhausted
-      rm -f -- "$outfile" "$errfile"
+      rm -f -- "$outfile" "$errfile" "$hdrfile"
       kill -USR1 $$ 2>/dev/null || true
       return "$status"
     fi
-    pause=$(retry_after_seconds "$err" "$delay")
+    pause=$(retry_after_seconds "$headers"$'\n'"$err" "$delay")
     echo "GitHub secondary rate limit; retry $((attempt + 1))/${READINESS_RATE_LIMIT_MAX_RETRIES} after ${pause}s." >&2
     sleep "$pause"
     delay=$((delay * 2))
@@ -198,9 +261,11 @@ echo "Found $(jq 'length' milestone-numbers.json) milestone PR(s) to stamp."
 
 # Stamp milestone-pr on qualifying PRs. Removing it from PRs that stop qualifying is a follow-up.
 for number in $(jq -r '.[]' milestone-numbers.json); do
+  ensure_rate_limit_budget
   current_labels=$(gh pr view "$number" --repo "${GITHUB_REPOSITORY}" --json labels --jq '[.labels[].name]')
   has_milestone_label=$(jq 'any(. == "milestone-pr")' <<< "$current_labels")
   if [[ "$has_milestone_label" == "false" ]]; then
+    ensure_rate_limit_budget
     gh pr edit "$number" --repo "${GITHUB_REPOSITORY}" --add-label "milestone-pr"
   fi
 done

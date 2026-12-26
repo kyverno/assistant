@@ -1,3 +1,4 @@
+import concurrent.futures
 import copy
 import datetime
 import importlib.util
@@ -539,7 +540,7 @@ class AutomationTests(unittest.TestCase):
         self.assertTrue(any("--remove-label" in c and "ready-for-review" in c for c in self.mutations))
         self.assertTrue(any("--add-label" in c and "workflow-approval-required" in c for c in self.mutations))
         self.assertIn("required check(s) never reported: unit", result.stdout)
-        self.assertTrue(any(c[:2] == ["api", "repos/kyverno/example/rules/branches/main"] for c in self.calls))
+        self.assertTrue(any("repos/kyverno/example/rules/branches/main" in c for c in self.calls))
 
     def test_app_pinned_required_check_needs_that_app(self):
         commit = self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]
@@ -613,7 +614,7 @@ class AutomationTests(unittest.TestCase):
         self.fixture["discovery"] = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
             {"number": n, "isDraft": False, "closingIssuesReferences": connection([])} for n in (1, 2)]}
         self.run_action()
-        self.assertEqual(sum("/rules/branches/" in c[1] for c in self.calls if c[:1] == ["api"]), 1)
+        self.assertEqual(sum(any("/rules/branches/" in arg for arg in c) for c in self.calls if c[:1] == ["api"]), 1)
 
     def test_review_thread_pagination_blocks_and_marker_deduplicates(self):
         self.fixture["readiness_pr"]["reviewThreads"] = connection([], more=True)
@@ -635,7 +636,9 @@ class AutomationTests(unittest.TestCase):
         return "<!-- pr-readiness-check: threads -->"
 
     def deletes(self):
-        return [call[3] for call in self.calls if call[:3] == ["api", "--method", "DELETE"]]
+        cleaned = ([arg for arg in call if arg not in {"--include", "-i"} and not str(arg).startswith("--include=")]
+                   for call in self.calls)
+        return [call[3] for call in cleaned if call[:3] == ["api", "--method", "DELETE"]]
 
     # The fake gh reports every new comment as #issuecomment-4242.
     BOT = "github-actions[bot]"
@@ -727,6 +730,19 @@ class AutomationTests(unittest.TestCase):
         path.write_text(json.dumps(config))
         self.run_action()
         self.assertFalse(any("milestone-pr" in call for call in self.mutations))
+        # A sweep that starts above the threshold must still stop before milestone mutations
+        # once remaining quota drops.
+        config["milestone_prefix"] = "Kyverno Release "
+        path.write_text(json.dumps(config))
+        self.fixture["rate_limit_sequence"] = [
+            {"core": 5000, "graphql": 5000},
+            {"core": 4, "graphql": 4},
+        ]
+        (self.work / "calls.jsonl").unlink()
+        result = self.run_action()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(any("--add-label" in call and "milestone-pr" in call for call in self.mutations))
+        self.assertIn("remaining", result.stdout.lower())
 
     def test_partial_and_error_data_fail_closed(self):
         for field in ("labels", "reviewThreads"):
@@ -1029,7 +1045,7 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(any(any("minimizeComment" in a for a in c) for c in self.calls))
 
     def rate_limit_calls(self):
-        return [call for call in self.calls if call[:2] == ["api", "rate_limit"]]
+        return [call for call in self.calls if call[:1] == ["api"] and "rate_limit" in call]
 
     def sleep_calls(self):
         path = self.work / "sleep-calls.txt"
@@ -1075,7 +1091,9 @@ class AutomationTests(unittest.TestCase):
         result = self.run_action()
         self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
         self.assertIn("secondary rate limit", result.stdout.lower() + result.stderr.lower())
-        self.assertIn("2", self.sleep_calls())
+        self.assertTrue(any("--include" in call for call in self.calls if call[:1] == ["api"]))
+        self.assertEqual(self.sleep_calls()[0], "2")
+        self.assertNotIn("Retry-After:", result.stderr)
 
     def test_http_429_rate_limit_retries_and_succeeds(self):
         self.fixture["secondary_rate_limit_failures"] = 1
@@ -1092,15 +1110,57 @@ class AutomationTests(unittest.TestCase):
         self.assertTrue(self.sleep_calls())
 
     def test_fifty_pr_burst_respects_rate_limit_guard(self):
-        self.fixture["rate_limit_core_remaining"] = 8
-        self.fixture["rate_limit_graphql_remaining"] = 8
-        for number in range(1, 51):
-            self.event = {"pull_request": {"number": number, "draft": False, "user": {"login": "contributor"}}}
-            (self.work / "calls.jsonl").unlink(missing_ok=True)
-            result = self.run_action()
+        budget = self.work / "rate-budget.json"
+        budget.write_text(json.dumps({"core": 90, "graphql": 90}))
+        self.env["GH_RATE_BUDGET"] = str(budget)
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "50"
+
+        def run_one(number):
+            work = ROOT / f".pr-management-burst-{uuid.uuid4().hex}"
+            (work / ".github").mkdir(parents=True)
+            (work / "bin").mkdir()
+            shutil.copyfile(ACTION / "tests/gh", work / "bin/gh")
+            (work / "bin/gh").chmod(0o755)
+            (work / "bin/sleep").write_text("#!/bin/sh\nexit 0\n")
+            (work / "bin/sleep").chmod(0o755)
+            for file in ("pr-management.json", "pr-readiness-checks.yml", "labels.yml"):
+                shutil.copyfile(CONFIG / file, work / ".github" / file)
+            fixture = {
+                "readiness_pr": dict(readiness(), number=number),
+                "live_pr": {"state": "open", "draft": False, "head": {"sha": SHA}, "labels": []},
+            }
+            (work / "fixture.json").write_text(json.dumps(fixture))
+            (work / "event.json").write_text(json.dumps({
+                "pull_request": {"number": number, "draft": False, "user": {"login": "contributor"}},
+            }))
+            env = dict(self.env, PATH=f"{work / 'bin'}:{os.environ['PATH']}",
+                       GH_FIXTURE=str(work / "fixture.json"), GH_CALLS=str(work / "calls.jsonl"),
+                       GITHUB_WORKSPACE=str(work), GITHUB_EVENT_PATH=str(work / "event.json"),
+                       GITHUB_OUTPUT=str(work / "output"), GH_RATE_BUDGET=str(budget))
+            result = subprocess.run(["python3", str(ACTION / "run.py")], env=env, cwd=work,
+                                    capture_output=True, text=True, timeout=90)
+            calls = work / "calls.jsonl"
+            logged = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+            mutations = [call for call in logged if call[:1] == ["pr"] and call[1] in {"edit", "comment", "close"}]
+            shutil.rmtree(work)
+            return result, mutations
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as pool:
+            outcomes = list(pool.map(run_one, range(1, 51)))
+        mutated = skipped = 0
+        for result, mutations in outcomes:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(self.mutations, [], f"PR #{number} mutated under a low rate-limit budget")
+            self.assertNotIn("::error::", result.stdout + result.stderr)
+            if any("--add-label" in call and "ready-for-review" in call for call in mutations):
+                mutated += 1
+            if "skipping remaining readiness" in result.stdout:
+                skipped += 1
+        self.assertGreater(mutated, 0)
+        self.assertGreater(skipped, 0)
+        remaining = json.loads(budget.read_text())
+        self.assertLess(remaining["core"], 90)
         # A sweep of 50 PRs also stops cleanly once remaining quota drops below the threshold.
+        self.env.pop("GH_RATE_BUDGET", None)
         self.env["GITHUB_EVENT_NAME"] = "schedule"
         self.fixture["rate_limit_core_remaining"] = 5000
         self.fixture["rate_limit_graphql_remaining"] = 5000
