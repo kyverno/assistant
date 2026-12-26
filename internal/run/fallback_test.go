@@ -1,11 +1,18 @@
 package run
 
 import (
+	"context"
+	"io"
+	"os"
 	"slices"
 	"testing"
 
 	"github.com/kyverno/assistant/internal/config"
 )
+
+func writeFile(path, body string) error { return os.WriteFile(path, []byte(body), 0o644) }
+
+func ioDiscard() io.Writer { return io.Discard }
 
 func TestPlanLauncherFallbackDockerRuntime(t *testing.T) {
 	plan := PlanLauncherFallback(
@@ -51,6 +58,32 @@ func TestPlanLauncherFallbackKeepsCLIOverrides(t *testing.T) {
 	}
 	if len(plan.Env) != 0 {
 		t.Fatalf("env dashboard already set: %v", plan.Env)
+	}
+}
+
+func TestExecuteFallbackCarriesResolvedArgs(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/config.yaml"
+	if err := writeFile(path, "runtime: docker\nprofile: contributor\nimage: assistant:dev\ndashboard_port: 9220\n"); err != nil {
+		t.Fatal(err)
+	}
+	err := Execute(context.Background(), Host{
+		Stdout: ioDiscard(), Stderr: ioDiscard(), ConfigPath: path,
+		CLIArgs: []string{"--no-attach"},
+		Getenv:  func(string) string { return "" },
+	}, Flags{NoAttach: true})
+	plan, ok := FallbackPlan(err)
+	if !ok {
+		t.Fatalf("got %v", err)
+	}
+	if !slices.Contains(plan.Args, "--no-openshell") {
+		t.Fatalf("missing --no-openshell: %v", plan.Args)
+	}
+	if !slices.Contains(plan.Args, "contributor") || launcherImageArg(plan.Args) != "assistant:dev" {
+		t.Fatalf("config defaults missing: %v", plan.Args)
+	}
+	if len(plan.Env) != 1 || plan.Env[0] != "ASSISTANT_DASHBOARD_PORT=9220" {
+		t.Fatalf("env: %v", plan.Env)
 	}
 }
 

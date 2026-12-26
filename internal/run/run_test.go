@@ -107,6 +107,8 @@ func (f *fakeRunner) Combined(_ context.Context, name string, args ...string) (s
 		return "ok", nil
 	case name == "gh":
 		return "tok", nil
+	case name == "python3":
+		return "ok", nil
 	}
 	return "", errors.New("failed: " + key)
 }
@@ -152,7 +154,13 @@ func (f *fakeRunner) CombinedEnv(ctx context.Context, env []string, name string,
 func (f *fakeRunner) Start(_ context.Context, _ io.Writer, name string, args ...string) error {
 	f.calls = append(f.calls, f.key(name, args...))
 	f.created = true
-	f.sandbox = "NAME STATUS\nassistant-maint Ready\n"
+	sandbox := "assistant-maint"
+	for i, a := range args {
+		if a == "--name" && i+1 < len(args) {
+			sandbox = args[i+1]
+		}
+	}
+	f.sandbox = "NAME STATUS\n" + sandbox + " Ready\n"
 	return nil
 }
 
@@ -690,9 +698,103 @@ func TestFallbackDockerRuntimeConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte("runtime: docker\nprofile: contributor\nimage: assistant:dev\ndashboard_port: 9220\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := Execute(context.Background(), Host{Stdout: io.Discard, Stderr: io.Discard, ConfigPath: path}, Flags{})
-	if !Fallback(err) {
+	err := Execute(context.Background(), Host{
+		Stdout: io.Discard, Stderr: io.Discard, ConfigPath: path,
+		CLIArgs: []string{"--no-attach"}, Getenv: func(string) string { return "" },
+	}, Flags{NoAttach: true})
+	plan, ok := FallbackPlan(err)
+	if !ok || !Fallback(err) {
 		t.Fatalf("got %v", err)
+	}
+	if !strings.Contains(strings.Join(plan.Args, " "), "--no-openshell") {
+		t.Fatalf("plan: %+v", plan)
+	}
+}
+
+func firstMaintainerHost(t *testing.T, r *fakeRunner) (Host, *bytes.Buffer) {
+	t.Helper()
+	r.providers = map[string]bool{}
+	r.sandbox = "NAME STATUS\n"
+	h, stdout, _ := testHost(t, r)
+	h.Prompt = &nopPrompt{term: true}
+	h.InitScript = "/tmp/assistant-init"
+	h.Getenv = func(k string) string {
+		switch k {
+		case "ASSISTANT_REPO":
+			return "kyverno/assistant"
+		case "ASSISTANT_SKIP_SLACK":
+			return "1"
+		}
+		return ""
+	}
+	return h, stdout
+}
+
+func TestRunSetupInvoked(t *testing.T) {
+	r := healthyRunner()
+	h, stdout := firstMaintainerHost(t, r)
+	if err := Execute(context.Background(), h, Flags{Profile: "maintainer", NoAttach: true}); err != nil {
+		t.Fatalf("%v\n%s", err, stdout.String())
+	}
+	if !r.called("python3 /tmp/assistant-init --setup kyverno/assistant") {
+		t.Fatalf("expected setup: %v\n%s", r.calls, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Is kyverno/assistant set up for the assistant?") {
+		t.Fatalf("%s", stdout.String())
+	}
+}
+
+func TestRunSetupSkipped(t *testing.T) {
+	cases := []struct {
+		name string
+		mut  func(*fakeRunner, *Host)
+		flag Flags
+	}{
+		{"contributor", func(_ *fakeRunner, h *Host) {
+			h.Prompt = &nopPrompt{term: true, secrets: []string{"ghp_test"}}
+		}, Flags{Profile: "contributor", NoAttach: true}},
+		{"not a terminal", func(_ *fakeRunner, h *Host) {
+			h.Prompt = &nopPrompt{term: false}
+		}, Flags{Profile: "maintainer", NoAttach: true}},
+		{"skip env", func(_ *fakeRunner, h *Host) {
+			prev := h.Getenv
+			h.Getenv = func(k string) string {
+				if k == "ASSISTANT_SKIP_SETUP" {
+					return "1"
+				}
+				return prev(k)
+			}
+		}, Flags{Profile: "maintainer", NoAttach: true}},
+		{"no python3", func(r *fakeRunner, _ *Host) {
+			if r.missing == nil {
+				r.missing = map[string]bool{}
+			}
+			r.missing["python3"] = true
+		}, Flags{Profile: "maintainer", NoAttach: true}},
+		{"gh not signed in", func(r *fakeRunner, _ *Host) {
+			if r.fail == nil {
+				r.fail = map[string]bool{}
+			}
+			r.fail["gh auth status"] = true
+		}, Flags{Profile: "maintainer", NoAttach: true}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := healthyRunner()
+			h, stdout := firstMaintainerHost(t, r)
+			if c.name == "contributor" {
+				r.providers = map[string]bool{}
+				r.sandbox = "NAME STATUS\n"
+				r.missing = map[string]bool{"gh": true}
+			}
+			c.mut(r, &h)
+			if err := Execute(context.Background(), h, c.flag); err != nil {
+				t.Fatalf("%v\n%s", err, stdout.String())
+			}
+			if r.called("python3") {
+				t.Fatalf("setup should be skipped: %v", r.calls)
+			}
+		})
 	}
 }
 

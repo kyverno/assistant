@@ -38,6 +38,8 @@ type Host struct {
 	ConfigPath string
 	CLIVersion string
 	Now        func() time.Time
+	CLIArgs    []string // original `kai run` arguments, used to plan a launcher fallback
+	InitScript string   // assistant-init path; empty looks the script up from the image
 }
 
 func (h Host) getenv(k string) string {

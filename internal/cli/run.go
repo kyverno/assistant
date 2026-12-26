@@ -65,16 +65,12 @@ func runAssistant(cmd *cobra.Command, r sys.Runner, args []string) error {
 	}
 	cfgPath, _ := config.Path()
 	h := run.Host{
-		Runner: r, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Prompt: run.TTY{},
+		Runner: r, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(), Prompt: run.NewTTY(),
 		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, ConfigPath: cfgPath, CLIVersion: version.Version,
+		CLIArgs: args,
 	}
 	err = run.Execute(cmd.Context(), h, flags)
-	if run.Fallback(err) {
-		cfg := config.File{}
-		if cfgPath != "" {
-			cfg, _ = config.Load(cfgPath)
-		}
-		plan := run.PlanLauncherFallback(args, flags, cfg, os.Getenv)
+	if plan, ok := run.FallbackPlan(err); ok {
 		return runLauncher(cmd, r, plan.Args, plan.Env)
 	}
 	return err

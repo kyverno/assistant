@@ -17,13 +17,22 @@ type File struct {
 	Runtime       string // openshell (default) or docker
 }
 
-// Path is the config file kai reads, under the user config directory.
+// Path is the config file kai reads: $XDG_CONFIG_HOME/kai/config.yaml when that
+// variable is set, otherwise $HOME/.config/kai/config.yaml. This matches the
+// Docker launcher and stays ~/.config on macOS, where os.UserConfigDir does not.
 func Path() (string, error) {
-	dir, err := os.UserConfigDir()
+	return pathFrom(os.Getenv, os.UserHomeDir)
+}
+
+func pathFrom(getenv func(string) string, home func() (string, error)) (string, error) {
+	if xdg := getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Join(xdg, "kai", "config.yaml"), nil
+	}
+	dir, err := home()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "kai", "config.yaml"), nil
+	return filepath.Join(dir, ".config", "kai", "config.yaml"), nil
 }
 
 // Load reads path. A missing file is an empty config, not an error.

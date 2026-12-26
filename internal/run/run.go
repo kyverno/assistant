@@ -64,6 +64,7 @@ func Execute(ctx context.Context, h Host, flags Flags) error {
 		}
 		cfg = c
 	}
+	cliFlags := flags
 	if flags.Profile == "" {
 		flags.Profile = cfg.Profile
 	}
@@ -71,7 +72,7 @@ func Execute(ctx context.Context, h Host, flags Flags) error {
 		flags.Image = cfg.Image
 	}
 	if flags.NoOpenShell || cfg.Runtime == "docker" {
-		return errFallback
+		return &FallbackError{Plan: PlanLauncherFallback(h.CLIArgs, cliFlags, cfg, h.getenv)}
 	}
 
 	s := &session{h: h, flags: flags, os: runtime.OpenShell{R: h.Runner}, docker: runtime.Docker{R: h.Runner}}
@@ -154,11 +155,28 @@ type msgError string
 
 func (e msgError) Error() string { return string(e) }
 
-// errFallback tells the CLI to run the bash launcher from the image (plain Docker, one release).
-var errFallback = errors.New("fallback to the image launcher")
+// ErrFallbackToLauncher tells the CLI to run the bash launcher from the image (plain Docker, one release).
+var ErrFallbackToLauncher = errors.New("fallback to the image launcher")
+
+// FallbackError carries the launcher argv and environment resolved from flags and config.
+type FallbackError struct {
+	Plan LauncherPlan
+}
+
+func (e *FallbackError) Error() string { return ErrFallbackToLauncher.Error() }
+func (e *FallbackError) Unwrap() error { return ErrFallbackToLauncher }
 
 // Fallback reports whether err asks the CLI to run the image launcher instead.
-func Fallback(err error) bool { return errors.Is(err, errFallback) }
+func Fallback(err error) bool { return errors.Is(err, ErrFallbackToLauncher) }
+
+// FallbackPlan returns the resolved launcher invocation when err is a fallback.
+func FallbackPlan(err error) (LauncherPlan, bool) {
+	var fe *FallbackError
+	if errors.As(err, &fe) {
+		return fe.Plan, true
+	}
+	return LauncherPlan{}, false
+}
 
 func (s *session) writeAssets() error {
 	pol, err := assets.Policy()
@@ -368,7 +386,52 @@ func (s *session) github(ctx context.Context) error {
 		return fmt.Errorf("could not store the token in OpenShell")
 	}
 	s.pass("token stored in OpenShell")
+	s.maybeSetup(ctx)
 	return nil
+}
+
+// maybeSetup matches container/assistant: after a first maintainer token, offer
+// assistant-init --setup when the session is interactive and gh/python3 are ready.
+func (s *session) maybeSetup(ctx context.Context) {
+	if s.prof.Hermes != "maintainer" {
+		return
+	}
+	if s.h.Prompt == nil || !s.h.Prompt.IsTerminal() {
+		return
+	}
+	if s.h.getenv("ASSISTANT_SKIP_SETUP") != "" {
+		return
+	}
+	if _, err := s.h.Runner.LookPath("python3"); err != nil {
+		return
+	}
+	if _, err := s.h.output(ctx, "gh", "auth", "status"); err != nil {
+		return
+	}
+	s.step("3a. Is " + s.repo + " set up for the assistant?")
+	script := s.h.InitScript
+	if script == "" {
+		script = s.extractInit(ctx)
+	}
+	if script == "" {
+		s.info("setup did not finish; run 'assistant setup " + s.repo + "' to try again")
+		return
+	}
+	if _, err := s.h.combined(ctx, "python3", script, "--setup", s.repo); err != nil {
+		s.info("setup did not finish; run 'assistant setup " + s.repo + "' to try again")
+	}
+}
+
+func (s *session) extractInit(ctx context.Context) string {
+	out, err := s.h.combined(ctx, "docker", "run", "--rm", s.image, "cat", "/opt/kyverno/launcher/assistant-init")
+	if err != nil || out == "" {
+		return ""
+	}
+	path := filepath.Join(s.workDir, "assistant-init")
+	if err := os.WriteFile(path, []byte(out), 0o755); err != nil {
+		return ""
+	}
+	return path
 }
 
 func (s *session) acquireGitHubToken(ctx context.Context) (string, error) {

@@ -2,31 +2,28 @@ package run
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestReadSecretNonTTY(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "in")
-	if err := os.WriteFile(path, []byte("ghp_secret\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = f.Close() }()
+func TestTTYReadsSequentialLinesAndSecrets(t *testing.T) {
+	in := strings.NewReader("kyverno/assistant\nghp_one\nsecond-line\nghp_two\n")
 	var errw bytes.Buffer
-	got, err := readSecret(f, &errw, "GitHub token", false)
-	if err != nil {
-		t.Fatal(err)
+	tty := &TTY{in: in, errw: &errw}
+	line, err := tty.ReadLine("repo: ")
+	if err != nil || line != "kyverno/assistant" {
+		t.Fatalf("line1: %q %v", line, err)
 	}
-	if got != "ghp_secret" {
-		t.Fatalf("got %q", got)
+	secret, err := tty.readSecret("GitHub token", false)
+	if err != nil || secret != "ghp_one" {
+		t.Fatalf("secret1: %q %v", secret, err)
 	}
-	if errw.String() != "  GitHub token: " {
-		t.Fatalf("prompt: %q", errw.String())
+	line, err = tty.ReadLine("again: ")
+	if err != nil || line != "second-line" {
+		t.Fatalf("line2: %q %v", line, err)
+	}
+	secret, err = tty.readSecret("Slack bot token", false)
+	if err != nil || secret != "ghp_two" {
+		t.Fatalf("secret2: %q %v", secret, err)
 	}
 }
