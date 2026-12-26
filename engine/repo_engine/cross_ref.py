@@ -11,7 +11,9 @@ from typing import Optional
 
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL)
 _FENCED_BLOCK = re.compile(r"(```|~~~)[^\n]*\n.*?(?:\1|$)", re.DOTALL)
-_INLINE_CODE = re.compile(r"`[^`\n]*`")
+# CommonMark inline code: a run of N backticks opens a span that closes on the next
+# run of exactly N backticks, so ``Depends on #99`` is stripped as one span.
+_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)")
 _URL = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
 _PLACEHOLDER = re.compile(r"@@URL(\d+)@@")
 
@@ -37,7 +39,8 @@ _PARENT_KEYWORD = re.compile(
     r"^parent(?:"
     r"(?:\s+(?:pr|issue|pull request))?\s*:|"
     r"\s+(?:pr|issue|pull request)\b|"
-    r"\s+is\b"
+    r"\s+is\b|"
+    r"(?=\s+(?:#|https?://|[\w.-]+/[\w.-]+#))"
     r")",
     re.IGNORECASE,
 )

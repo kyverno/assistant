@@ -87,6 +87,12 @@ class NoiseAndMarkdown(unittest.TestCase):
     def test_inline_code_is_ignored(self):
         self.assertEqual(refs("Use `Depends on #99` in the template. Depends on #10"), {10})
 
+    def test_multi_backtick_inline_code_is_ignored(self):
+        self.assertEqual(refs("``Depends on #99``"), set())
+        self.assertEqual(refs("Depends on #10 and ``Depends on #99``"), {10})
+        self.assertEqual(refs("```Depends on #99```"), set())
+        self.assertEqual(refs("See ``Depends on #99`` then Depends on #10"), {10})
+
     def test_html_comment_pr_template_is_ignored(self):
         body = "<!-- Depends on #99 -->\nDepends on #10\n"
         self.assertEqual(refs(body), {10})
@@ -167,6 +173,9 @@ class ClausesAndNegation(unittest.TestCase):
         self.assertEqual(refs("Parent PR #72"), {72})
         self.assertEqual(refs("Parent issue #72"), {72})
         self.assertEqual(refs("Parent is #72"), {72})
+        self.assertEqual(refs("Parent #72"), {72})
+        self.assertEqual(refs("Parent kyverno/kyverno#72"), {72})
+        self.assertEqual(refs("Parent https://github.com/kyverno/kyverno/pull/72"), {72})
 
     def test_does_not_depend_on(self):
         self.assertEqual(refs("This does not depend on #72"), set())
