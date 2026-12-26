@@ -7,6 +7,9 @@ on:
     paths:
       - "cmd/**"
       - "internal/**"
+      - "container/policy.yaml"
+      - "container/restore-state.sh"
+      - "container/providers/**"
       - "go.mod"
       - "go.sum"
       - ".golangci.yml"
@@ -17,6 +20,9 @@ on:
     paths:
       - "cmd/**"
       - "internal/**"
+      - "container/policy.yaml"
+      - "container/restore-state.sh"
+      - "container/providers/**"
       - "go.mod"
       - "go.sum"
       - ".golangci.yml"

@@ -2,7 +2,7 @@
 // does, so the launcher and the image it starts come from the same release. kai caches each launcher by image ID, so it
 // copies it out once per image instead of on every run.
 //
-// This is the bridge for phase 1: later phases move the launcher's work into kai itself.
+// `kai run` no longer uses this path. `kai init`, `kai setup` and `kai run --no-openshell` still do, for one release.
 package launcher
 
 import (
