@@ -73,7 +73,8 @@ class AutomationTests(unittest.TestCase):
         (self.work / "bin").mkdir()
         shutil.copyfile(ACTION / "tests/gh", self.work / "bin/gh")
         (self.work / "bin/gh").chmod(0o755)
-        (self.work / "bin/sleep").write_text("#!/bin/sh\nexit 0\n")
+        (self.work / "bin/sleep").write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"${GH_FIXTURE%/*}/sleep-calls.txt\"\nexit 0\n")
         (self.work / "bin/sleep").chmod(0o755)
         for file in ("pr-management.json", "pr-readiness-checks.yml", "labels.yml"):
             shutil.copyfile(CONFIG / file, self.work / ".github" / file)
@@ -538,7 +539,7 @@ class AutomationTests(unittest.TestCase):
         self.assertTrue(any("--remove-label" in c and "ready-for-review" in c for c in self.mutations))
         self.assertTrue(any("--add-label" in c and "workflow-approval-required" in c for c in self.mutations))
         self.assertIn("required check(s) never reported: unit", result.stdout)
-        self.assertTrue(any(c[:2] == ["api", "repos/kyverno/example/rules/branches/main"] for c in self.calls))
+        self.assertTrue(any("repos/kyverno/example/rules/branches/main" in c for c in self.calls))
 
     def test_app_pinned_required_check_needs_that_app(self):
         commit = self.fixture["readiness_pr"]["commits"]["nodes"][0]["commit"]
@@ -612,7 +613,7 @@ class AutomationTests(unittest.TestCase):
         self.fixture["discovery"] = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": [
             {"number": n, "isDraft": False, "closingIssuesReferences": connection([])} for n in (1, 2)]}
         self.run_action()
-        self.assertEqual(sum("/rules/branches/" in c[1] for c in self.calls if c[:1] == ["api"]), 1)
+        self.assertEqual(sum(any("/rules/branches/" in arg for arg in c) for c in self.calls if c[:1] == ["api"]), 1)
 
     def test_review_thread_pagination_blocks_and_marker_deduplicates(self):
         self.fixture["readiness_pr"]["reviewThreads"] = connection([], more=True)
@@ -626,6 +627,13 @@ class AutomationTests(unittest.TestCase):
         self.assertFalse(any(call[:2] == ["pr", "comment"] for call in self.mutations))
         self.assertTrue(any("--paginate" in call for call in self.calls))
 
+    def test_http_example_in_paginated_comment_does_not_hide_marker(self):
+        marker = self.blocked_by_unresolved_thread()
+        self.fixture["comment_pages"] = ["unrelated earlier comment", f"HTTP/2.0 200 OK\n{marker}"]
+        self.run_action()
+        self.assertTrue(any("needs-author-action" in call for call in self.mutations))
+        self.assertFalse(any(call[:2] == ["pr", "comment"] for call in self.mutations))
+
     def blocked_by_unresolved_thread(self):
         self.fixture["readiness_pr"]["reviewThreads"] = connection([], more=True)
         self.fixture["thread_page"] = connection([{
@@ -634,7 +642,9 @@ class AutomationTests(unittest.TestCase):
         return "<!-- pr-readiness-check: threads -->"
 
     def deletes(self):
-        return [call[3] for call in self.calls if call[:3] == ["api", "--method", "DELETE"]]
+        cleaned = ([arg for arg in call if arg not in {"--include", "-i"} and not str(arg).startswith("--include=")]
+                   for call in self.calls)
+        return [call[3] for call in cleaned if call[:3] == ["api", "--method", "DELETE"]]
 
     # The fake gh reports every new comment as #issuecomment-4242.
     BOT = "github-actions[bot]"
@@ -726,6 +736,19 @@ class AutomationTests(unittest.TestCase):
         path.write_text(json.dumps(config))
         self.run_action()
         self.assertFalse(any("milestone-pr" in call for call in self.mutations))
+        # A sweep that starts above the threshold must still stop before milestone mutations
+        # once remaining quota drops.
+        config["milestone_prefix"] = "Kyverno Release "
+        path.write_text(json.dumps(config))
+        self.fixture["rate_limit_sequence"] = [
+            {"core": 5000, "graphql": 5000},
+            {"core": 4, "graphql": 4},
+        ]
+        (self.work / "calls.jsonl").unlink()
+        result = self.run_action()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(any("--add-label" in call and "milestone-pr" in call for call in self.mutations))
+        self.assertIn("remaining", result.stdout.lower())
 
     def test_partial_and_error_data_fail_closed(self):
         for field in ("labels", "reviewThreads"):
@@ -1026,6 +1049,161 @@ class AutomationTests(unittest.TestCase):
         self.run_action(dry=True, shell="handle_needs_author 1")
         self.assertEqual(self.mutations, [])
         self.assertFalse(any(any("minimizeComment" in a for a in c) for c in self.calls))
+
+    def rate_limit_calls(self):
+        return [call for call in self.calls if call[:1] == ["api"] and "rate_limit" in call]
+
+    def sleep_calls(self):
+        path = self.work / "sleep-calls.txt"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_rate_limit_happy_path_still_marks_ready(self):
+        result = self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        self.assertTrue(self.rate_limit_calls())
+        self.assertNotIn("skipping remaining readiness", result.stdout)
+
+    def test_low_rest_remaining_skips_without_failing(self):
+        self.fixture["rate_limit_core_remaining"] = 10
+        self.fixture["rate_limit_graphql_remaining"] = 5000
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertIn("remaining", result.stdout.lower())
+        self.assertNotIn("::error::", result.stdout + result.stderr)
+
+    def test_low_graphql_remaining_skips_without_failing(self):
+        self.fixture["rate_limit_core_remaining"] = 5000
+        self.fixture["rate_limit_graphql_remaining"] = 10
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertIn("remaining", result.stdout.lower())
+        self.assertNotIn("::error::", result.stdout + result.stderr)
+
+    def test_rate_limit_threshold_is_configurable(self):
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "5"
+        self.fixture["rate_limit_core_remaining"] = 10
+        self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        (self.work / "calls.jsonl").unlink(missing_ok=True)
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "20"
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertIn("remaining", result.stdout.lower())
+
+    def test_secondary_rate_limit_retries_and_succeeds(self):
+        self.fixture["secondary_rate_limit_failures"] = 2
+        self.fixture["secondary_rate_limit_status"] = 403
+        self.fixture["secondary_retry_after"] = 2
+        result = self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        self.assertIn("secondary rate limit", result.stdout.lower() + result.stderr.lower())
+        self.assertTrue(any("--include" in call for call in self.calls if call[:1] == ["api"]))
+        self.assertEqual(self.sleep_calls()[0], "2")
+        self.assertNotIn("Retry-After:", result.stderr)
+
+    def test_http_429_rate_limit_retries_and_succeeds(self):
+        self.fixture["secondary_rate_limit_failures"] = 1
+        self.fixture["secondary_rate_limit_status"] = 429
+        self.fixture["secondary_rate_limit_target"] = "/actions/runs"
+        self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        self.assertGreaterEqual(int(self.sleep_calls()[0]), 60)
+
+    def test_primary_quota_failure_defers_without_retrying(self):
+        for protocol in ("rest", "graphql", "graphql-secondary"):
+            with self.subTest(protocol=protocol):
+                self.fixture["primary_rate_limit"] = protocol
+                result = self.run_action()
+                self.assertIn("primary rate limit", result.stderr)
+                self.assertNotIn("::error::", result.stdout + result.stderr)
+                self.assertEqual(self.sleep_calls(), [])
+                self.assertEqual(self.mutations, [])
+
+    def test_rate_limited_write_is_not_replayed(self):
+        self.fixture.update(secondary_rate_limit_failures=1, secondary_rate_limit_target="edit")
+        result = self.run_action()
+        self.assertIn("deferring the remaining readiness work", result.stderr)
+        self.assertEqual(len(self.mutations), 1)
+        self.assertEqual(self.sleep_calls(), [])
+
+    def test_long_secondary_cooldown_defers_without_sleeping(self):
+        self.fixture.update(secondary_rate_limit_failures=1, secondary_retry_after=3600)
+        result = self.run_action()
+        self.assertIn("deferring the remaining readiness work", result.stderr)
+        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.sleep_calls(), [])
+
+    def test_rate_limited_comment_lookup_defers_before_labelling(self):
+        self.blocked_by_unresolved_thread()
+        self.fixture.update(secondary_rate_limit_failures=1, secondary_rate_limit_target="/comments")
+        result = self.run_action()
+        self.assertIn("deferring the remaining readiness work", result.stderr)
+        self.assertEqual(self.mutations, [])
+        self.assertEqual(self.sleep_calls(), [])
+
+    def test_low_quota_before_write_leaves_labels_alone(self):
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "08"
+        self.fixture["rate_limit_sequence"] = [
+            {"core": 8, "graphql": 8},
+            {"core": 7, "graphql": 8},
+        ]
+        result = self.run_action()
+        self.assertIn("REST remaining 7 is below 8", result.stdout)
+        self.assertEqual(self.mutations, [])
+
+    def test_secondary_rate_limit_exits_cleanly_after_max_retries(self):
+        self.env["READINESS_RATE_LIMIT_MAX_RETRIES"] = "02"
+        self.fixture["secondary_rate_limit_always"] = True
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertNotIn("::error::", result.stdout + result.stderr)
+        self.assertEqual(len(self.sleep_calls()), 2)
+
+    def test_fifty_queued_pr_events_defer_without_exhausting_quota(self):
+        budget = self.work / "rate-budget.json"
+        budget.write_text(json.dumps({"core": 160, "graphql": 160, "denied": 0}))
+        self.env["GH_RATE_BUDGET"] = str(budget)
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "50"
+        self.fixture["live_pr"]["labels"] = []
+
+        # The reusable workflow admits one job at a time. Replay its queued
+        # events against one budget; don't let a swallowed 403 count as success.
+        ready = deferred = 0
+        for number in range(1, 51):
+            self.event["pull_request"]["number"] = number
+            (self.work / "calls.jsonl").unlink(missing_ok=True)
+            result = self.run_action()
+            writes = [call for call in self.mutations if "ready-for-review" in call]
+            if "skipping remaining readiness" in result.stdout:
+                self.assertEqual(self.mutations, [])
+                deferred += 1
+            else:
+                self.assertEqual([call[2] for call in writes], [str(number)])
+                ready += 1
+
+        self.assertGreater(ready, 0)
+        self.assertGreater(deferred, 0)
+        remaining = json.loads(budget.read_text())
+        self.assertEqual(remaining["denied"], 0)
+        self.assertGreater(remaining["core"], 0)
+        self.assertGreater(remaining["graphql"], 0)
+
+    def test_sweep_defers_before_next_discovery_page(self):
+        self.env["GITHUB_EVENT_NAME"] = "schedule"
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "50"
+        self.fixture["rate_limit_sequence"] = [
+            {"core": 100, "graphql": 50},
+            {"core": 100, "graphql": 49},
+        ]
+        self.fixture["discovery"] = {
+            "pageInfo": {"hasNextPage": True, "endCursor": "next"},
+            "nodes": [{"number": 1, "isDraft": False, "closingIssuesReferences": connection([])}],
+        }
+        result = self.run_action()
+        self.assertIn("GraphQL remaining 49", result.stdout)
+        self.assertEqual(self.mutations, [])
+        discovery = [call for call in self.calls if any("search(query:" in arg for arg in call)]
+        self.assertEqual(len(discovery), 1)
 
 
 if __name__ == "__main__":

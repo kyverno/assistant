@@ -191,6 +191,27 @@ enough: you then own that check and no longer receive changes to it. Fields avai
 
 ## Safety and rollout
 
+The reusable workflow runs one readiness job per repository at a time, including
+sweeps. GitHub Actions queues up to 100 pending jobs instead of replacing the
+previous pending check. An event can wait behind a sweep; arrivals beyond the
+queue limit can still be cancelled. The queue does not cover other workflows
+using the same API quota.
+
+For non-draft PR classification, readiness rechecks the API budget before each
+sweep discovery page, before each PR, and before verifying live state for
+writes. Below `READINESS_RATE_LIMIT_THRESHOLD` (default 50) or on a primary
+rate-limit response, classification defers to the hourly sweep. Eligible reads
+retry secondary limits with `Retry-After` or exponential backoff starting at
+60 seconds with jitter (`READINESS_RATE_LIMIT_MAX_RETRIES`, default 4).
+A cooldown over five minutes, a throttled write, or a throttled comment lookup
+after the live-state check defers instead of retrying against older state.
+Draft-transition label cleanup is separate from this policy and the sweep.
+
+The PR management reusable workflows load the action at their own exact commit
+using GitHub.com's `$/` syntax (runner v2.336.0 or later). To deploy an action
+change, update the downstream caller to a trusted Assistant commit containing
+the fix; there is no separate nested action pin to update.
+
 Readiness finishes label/check/thread pagination before evaluation. Missing CI
 data and pending/gated workflows are not ready; failed lookups and partial data
 never prove readiness. A remaining truncated connection may remove a stale

@@ -6,14 +6,81 @@ import os
 from pathlib import Path
 import sys
 
-args = sys.argv[1:]
+raw_args = sys.argv[1:]
+include = False
+args = []
+for arg in raw_args:
+    if arg in {"--include", "-i"} or arg.startswith("--include="):
+        include = True
+        continue
+    args.append(arg)
 fixture_path = Path(os.environ["GH_FIXTURE"])
 fixture = json.loads(fixture_path.read_text())
 with open(os.environ["GH_CALLS"], "a") as log:
-    log.write(json.dumps(args) + "\n")
+    log.write(json.dumps(raw_args) + "\n")
+
+
+def write_include_headers(status="200 OK", retry_after=None, remaining=None):
+    if not include:
+        return
+    sys.stdout.write(f"HTTP/2.0 {status}\n")
+    if retry_after is not None:
+        sys.stdout.write(f"Retry-After: {retry_after}\r\n")
+    if remaining is not None:
+        sys.stdout.write(f"X-Ratelimit-Remaining: {remaining}\r\n")
+    sys.stdout.write("Content-Type: application/json\r\n\r\n")
+
+
+budget_file = os.environ.get("GH_RATE_BUDGET")
+budget = json.loads(Path(budget_file).read_text()) if budget_file else None
+if budget is not None and args[:2] != ["api", "rate_limit"]:
+    resource = "graphql" if args[:2] == ["api", "graphql"] else "core"
+    if budget[resource] == 0:
+        budget["denied"] += 1
+        Path(budget_file).write_text(json.dumps(budget))
+        write_include_headers("403 Forbidden")
+        print("HTTP 403: API rate limit exceeded", file=sys.stderr)
+        sys.exit(1)
+    budget[resource] -= 1
+    Path(budget_file).write_text(json.dumps(budget))
+
+if fixture.get("primary_rate_limit") in {"graphql", "graphql-secondary"} and args[:2] == ["api", "graphql"]:
+    secondary = fixture["primary_rate_limit"] == "graphql-secondary"
+    message = ("You have exceeded a secondary rate limit" if secondary
+               else "API rate limit already exceeded for installation")
+    write_include_headers(remaining=0 if secondary else None)
+    print(json.dumps({"data": None, "errors": [{"message": message}]}))
+    print(f"gh: {message}", file=sys.stderr)
+    sys.exit(1)
+if fixture.get("primary_rate_limit") == "rest" and args[:2] == ["api", "rate_limit"]:
+    write_include_headers("403 Forbidden", remaining=0)
+    print(json.dumps({"message": "API rate limit exceeded"}))
+    sys.exit(1)
+
+# Secondary rate-limit simulation: fail the next N calls, or every call, then recover.
+state_path = Path(str(fixture_path) + ".state")
+state = json.loads(state_path.read_text()) if state_path.exists() else {"secondary_failures": 0}
+remaining_failures = fixture.get("secondary_rate_limit_failures", 0) - state["secondary_failures"]
+rate_limit_target = fixture.get("secondary_rate_limit_target")
+if (not rate_limit_target or any(rate_limit_target in arg for arg in args)) and (
+    fixture.get("secondary_rate_limit_always") or remaining_failures > 0
+):
+    state["secondary_failures"] = state.get("secondary_failures", 0) + 1
+    state_path.write_text(json.dumps(state))
+    status = fixture.get("secondary_rate_limit_status", 403)
+    retry_after = fixture.get("secondary_retry_after")
+    reason = "Too Many Requests" if status == 429 else "Forbidden"
+    write_include_headers(f"{status} {reason}", retry_after)
+    if status == 429:
+        print("gh: Too Many Requests (HTTP 429)", file=sys.stderr)
+    else:
+        print("HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+              file=sys.stderr)
+    sys.exit(1)
 
 
 def emit(value):
+    write_include_headers()
     print(json.dumps(value))
     sys.exit(0)
 
@@ -22,6 +89,28 @@ def fail(message):
     print(message, file=sys.stderr)
     sys.exit(1)
 
+
+if args[:2] == ["api", "rate_limit"]:
+    sequence = fixture.get("rate_limit_sequence")
+    if budget is not None:
+        core = budget["core"]
+        graphql = budget["graphql"]
+    elif sequence:
+        current = sequence.pop(0)
+        fixture["rate_limit_sequence"] = sequence
+        fixture_path.write_text(json.dumps(fixture))
+        core = current.get("core", current.get("remaining", 5000))
+        graphql = current.get("graphql", core)
+    else:
+        core = fixture.get("rate_limit_core_remaining", 5000)
+        graphql = fixture.get("rate_limit_graphql_remaining", core)
+    emit({
+        "resources": {
+            "core": {"limit": 5000, "remaining": core, "reset": 0, "used": 0},
+            "graphql": {"limit": 5000, "remaining": graphql, "reset": 0, "used": 0},
+        },
+        "rate": {"limit": 5000, "remaining": core, "reset": 0, "used": 0},
+    })
 
 if args[:2] == ["api", "graphql"]:
     query = next(a[6:] for a in args if a.startswith("query="))
@@ -49,6 +138,12 @@ if args[:2] == ["api", "graphql"]:
         emit({"data": {"repository": {"pullRequest": fixture["readiness_pr"]}}})
     emit({"data": {"repository": {"pullRequest": fixture.get("stale_pr", fixture.get("readiness_pr"))}}})
 
+def emit_text(value):
+    write_include_headers()
+    print(value)
+    sys.exit(0)
+
+
 if args[:2] == ["pr", "list"]:
     labels = [label["name"] for label in fixture["stale_pr"]["labels"]["nodes"]]
     search = args[args.index("--search") + 1]
@@ -70,6 +165,7 @@ if args[:3] == ["api", "--method", "DELETE"]:
         fail(f"Unexpected delete: {args}")
     if fixture.get("delete_failure"):
         fail("delete denied")
+    write_include_headers()
     sys.exit(0)
 
 if args[:1] == ["api"]:
@@ -79,14 +175,14 @@ if args[:1] == ["api"]:
             fail("comments must be fully paginated")
         if fixture.get("comment_list_failure"):
             fail("comment list failed")
+        write_include_headers()
         for comment in fixture.get("comment_objects", []):
             print(json.dumps(comment))
         sys.exit(0)
     if "/actions/runs?" in endpoint:
         if fixture.get("gated_failure"):
             fail("approval lookup failed")
-        print(fixture.get("gated_count", 0))
-        sys.exit(0)
+        emit_text(fixture.get("gated_count", 0))
     if "/rules/branches/" in endpoint:
         if "--paginate" not in args:
             fail("rules must be fully paginated")
@@ -97,8 +193,7 @@ if args[:1] == ["api"]:
     if "/issues/comments/" in endpoint:
         if fixture.get("node_lookup_failure"):
             fail("comment lookup failed")
-        print("IC_node4242")
-        sys.exit(0)
+        emit_text("IC_node4242")
     if "/pulls/" in endpoint:
         live = dict(fixture["live_pr"])
         # Readiness tests mirror the snapshot's labels unless one sets live_labels to model a concurrent relabel.
@@ -108,7 +203,13 @@ if args[:1] == ["api"]:
     if "/comments" in endpoint:
         if "--paginate" not in args:
             fail("comments must be fully paginated")
-        print(fixture.get("comment_bodies", ""))
+        for body in fixture.get("comment_pages", [fixture.get("comment_bodies")]):
+            write_include_headers()
+            if "--jq" in args:
+                if body is not None:
+                    print(body)
+            else:
+                print(json.dumps([{"body": body}] if body is not None else []))
         sys.exit(0)
     if "/labels?" in endpoint:
         if fixture.get("labels_failure"):
