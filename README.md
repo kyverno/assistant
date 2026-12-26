@@ -605,7 +605,7 @@ the dashboard; GitHub Copilot sign-in and a model reply; state kept across `--up
 also run against several repositories that are not Kyverno's, with only a pack.
 
 **Not verified yet:** a full conversation on a non-Kyverno repository; a real reply from Anthropic, OpenAI or NVIDIA keys (the
-request reaches them with the key swapped in); a real Slack post and a full model-driven digest (the schedule, the gateway and the delivery path were checked with a placeholder token); the contributor assistant on a project
+request reaches them with the key swapped in); a real Slack post and a full model-driven digest; the contributor assistant on a project
 other than Kyverno.
 
 **Limits to know about:**

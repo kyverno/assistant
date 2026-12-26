@@ -30,7 +30,7 @@
 #                  to main. A second credential, kept in OpenShell, asked once.
 #   --no-push      remove that again
 #   --slack        post a weekday review digest to Slack (maintainer): asks for a bot token, where to post and at what time.
-#                  Also offered on a first run. Needs the sandbox's gateway, which the launcher keeps running.
+#                  Also offered on a first run. Requires OpenShell.
 #   --no-slack     remove that again
 set -uo pipefail
 
@@ -330,7 +330,7 @@ fi
 if [ "$NO_SLACK" = 1 ]; then
   if sandbox_listed; then
     openshell sandbox provider detach "$SANDBOX" "$SLACK_PROVIDER" >/dev/null 2>&1
-    instance_exec sh -c 'pkill -f "[k]yverno-digest"; pkill -f "[g]ateway run"; true' >/dev/null 2>&1
+    instance_exec sh -c 'pkill -x kyverno-digest; HERMES_HOME=/opt/hermes-home/.hermes hermes -p maintainer cron pause review-digest' >/dev/null 2>&1
     sandbox_env_set SLACK_HOME_CHANNEL= SLACK_DIGEST_TIME= SLACK_DIGEST_TZ= >/dev/null 2>&1
   fi
   openshell provider delete "$SLACK_PROVIDER" >/dev/null 2>&1
@@ -435,7 +435,7 @@ pass "sandbox '$SANDBOX' is ready"
 ready_row Sandbox "$SANDBOX ($KIND)"
 
 # The Slack digest, if it is on: attach the token to a sandbox that was made without it, store where and when (kept
-# across --upgrade), and make sure the gateway that fires the schedule is running with the token.
+# across --upgrade), and make sure the scheduler is running with the token.
 if [ "$KIND" = maintainer ] && openshell provider get "$SLACK_PROVIDER" >/dev/null 2>&1; then
   openshell sandbox provider list "$SANDBOX" 2>/dev/null | awk -v p="$SLACK_PROVIDER" '$1==p{f=1} END{exit !f}' \
     || openshell sandbox provider attach "$SANDBOX" "$SLACK_PROVIDER" >/dev/null 2>&1
@@ -446,9 +446,8 @@ if [ "$KIND" = maintainer ] && openshell provider get "$SLACK_PROVIDER" >/dev/nu
   DIGEST_AT="$(instance_exec sh -c "sed -n 's/^SLACK_DIGEST_TIME=//p' /opt/hermes-home/.hermes/profiles/$HERMES_PROFILE/.env" 2>/dev/null)"
   DIGEST_TZ="$(instance_exec sh -c "sed -n 's/^SLACK_DIGEST_TZ=//p' /opt/hermes-home/.hermes/profiles/$HERMES_PROFILE/.env" 2>/dev/null)"
   [ -n "$DIGEST_AT" ] && ready_row Digest "weekdays $DIGEST_AT ($DIGEST_TZ), in Slack"
-  # Start the gateway if it is not running, and replace one that was started before you set the digest up.
-  if [ "$DIGEST" = 1 ] || ! instance_exec sh -c 'pgrep -f "[g]ateway run"' >/dev/null 2>&1; then
-    instance_exec sh -c 'setsid nohup kyverno-digest --restart >> /tmp/gateway.log 2>&1 < /dev/null &' >/dev/null 2>&1
+  if [ "$DIGEST" = 1 ] || ! instance_exec pgrep -x -F /tmp/kyverno-digest.pid kyverno-digest >/dev/null 2>&1; then
+    instance_exec sh -c 'setsid nohup kyverno-digest --restart >> /tmp/kyverno-digest.log 2>&1 < /dev/null &' >/dev/null 2>&1
   fi
 fi
 
