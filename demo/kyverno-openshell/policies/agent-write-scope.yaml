@@ -1,0 +1,54 @@
+# An agent may only write to the repositories listed for its sandbox. OpenShell already limits which
+# GitHub MCP tools it can call; this checks what each write targets. Reads are not limited; any tool not
+# listed as a read is treated as a write.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: agent-write-scope
+spec:
+  failurePolicy: Fail
+  evaluation:
+    mode: HTTP
+  matchConditions:
+    - name: github-mcp-tool-call
+      expression: >-
+        object.attributes.host == "api.githubcopilot.com" &&
+        object.attributes.path.startsWith("/mcp") &&
+        object.mcp.request.Method == "tools/call"
+  variables:
+    - name: tool
+      expression: object.mcp.request.ToolCall.Name
+    # Reads are listed; every other tool counts as a write, so a tool GitHub adds later is checked
+    # rather than let through. Keep this list the same as in agent-pr-ready.yaml.
+    - name: isWrite
+      expression: >-
+        !(variables.tool in [
+          "get_me", "get_teams", "get_team_members", "search_users", "search_orgs", "search_repositories",
+          "get_file_contents", "search_code", "list_branches", "list_tags", "get_tag", "list_commits", "get_commit",
+          "list_releases", "get_latest_release", "get_release_by_tag",
+          "issue_read", "list_issues", "search_issues", "list_issue_types", "list_label", "get_label",
+          "pull_request_read", "list_pull_requests", "search_pull_requests",
+          "list_discussions", "get_discussion", "get_discussion_comments", "list_discussion_categories",
+          "actions_list", "actions_get", "get_job_logs",
+          "list_code_scanning_alerts", "get_code_scanning_alert", "list_dependabot_alerts", "get_dependabot_alert",
+          "list_secret_scanning_alerts", "get_secret_scanning_alert"])
+    - name: sandbox
+      expression: >-
+        object.attributes.Header("x-openshell-sandbox").size() > 0 ? object.attributes.Header("x-openshell-sandbox")[0] : ""
+    - name: repo
+      expression: >-
+        object.mcp.request.GetStringArgument("owner", "") + "/" + object.mcp.request.GetStringArgument("repo", "")
+    # Only this sandbox's ConfigMap, selected by label on the API server.
+    - name: scope
+      expression: >-
+        dyn(resource.List("v1", "configmaps", "agents", {"openshell.io/sandbox": variables.sandbox}).items)
+          .filter(c, c.metadata.name == variables.sandbox)
+  validations:
+    - expression: >-
+        variables.isWrite && variables.scope.size() == 0
+          ? http.Denied("no-write-scope: sandbox " + variables.sandbox + " has no write scope").Response()
+          : null
+    - expression: >-
+        variables.isWrite && !(variables.repo in variables.scope[0].data.repos.split(","))
+          ? http.Denied("outside-write-scope: " + variables.tool + " on " + variables.repo + " is outside the write scope of sandbox " + variables.sandbox).Response()
+          : null

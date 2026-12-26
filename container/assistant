@@ -32,6 +32,9 @@
 #   --slack        post a weekday review digest to Slack (maintainer): asks for a bot token, where to post and at what time.
 #                  Also offered on a first run. Requires OpenShell.
 #   --no-slack     remove that again
+#
+# ASSISTANT_KYVERNO=1 also sends the GitHub MCP server's requests through the Kyverno middleware registered with the
+# gateway (demo/kyverno-openshell). Needs OpenShell 0.1.9 or newer.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -380,6 +383,22 @@ for P in "${WANT_PROVIDERS[@]+"${WANT_PROVIDERS[@]}"}"; do
 done
 
 step "4. Sandbox"
+POLICY="$HERE/policy.yaml"
+if [ -n "${ASSISTANT_KYVERNO:-}" ]; then
+  [ -f "$(brew --prefix 2>/dev/null)/var/openshell/gateway.d/kyverno.toml" ] \
+    || { fail "ASSISTANT_KYVERNO is set but the gateway has no Kyverno middleware: run demo/kyverno-openshell/gateway.sh enable"; exit 1; }
+  POLICY="$(mktemp)"
+  cat "$HERE/policy.yaml" - >"$POLICY" <<'YAML'
+
+# Added by ASSISTANT_KYVERNO: every request to the GitHub MCP server is also checked by Kyverno.
+network_middlewares:
+  kyverno:
+    middleware: kyverno
+    endpoints:
+      include: ["api.githubcopilot.com"]
+YAML
+  pass "Kyverno middleware on for api.githubcopilot.com"
+fi
 if [ "$UPGRADE" = 1 ] && sandbox_listed; then
   if sandbox_stopped; then
     openshell sandbox start "$SANDBOX" >/dev/null 2>&1
@@ -422,8 +441,12 @@ if [ "$READY" != 1 ]; then
   exit 1
 fi
 [ -n "${LOG:-}" ] && rm -f "$LOG"
-if openshell policy set --policy "$HERE/policy.yaml" --wait "$SANDBOX" >/dev/null 2>&1; then
+# With ASSISTANT_KYVERNO the middleware is added here, not at creation: OpenShell 0.1.12 lists middleware from the
+# creation policy but does not enforce it until the policy changes.
+if openshell policy set --policy "$POLICY" --wait "$SANDBOX" >/dev/null 2>&1; then
   pass "policy applied"
+elif [ -n "${ASSISTANT_KYVERNO:-}" ]; then
+  fail "could not apply the policy with the Kyverno middleware"; exit 1
 else
   info "could not re-apply the policy; the one from creation stays in force"
 fi

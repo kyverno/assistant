@@ -39,6 +39,10 @@ RUN mkdir -p "$HOME" \
     && chown -R 1000:1000 /opt/hermes-home \
     && chmod -R a+rX /opt/hermes \
     && ln -s /opt/hermes-home/.local/bin/hermes /usr/local/bin/hermes
+# Hermes drops the body of a refused MCP tool call, so the model cannot see why it was refused; see the script.
+COPY container/patch-hermes-mcp-errors.py /tmp/patch-hermes-mcp-errors.py
+RUN python3 /tmp/patch-hermes-mcp-errors.py /opt/hermes/tools/mcp_tool_handlers.py \
+    && rm /tmp/patch-hermes-mcp-errors.py
 
 # The profiles, baked in and read-only under /opt/kyverno. Both are installed into HERMES_HOME below, at build
 # time; the safety hooks are run from here, where the agent cannot edit them.

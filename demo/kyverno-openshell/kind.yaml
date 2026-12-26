@@ -1,0 +1,16 @@
+# A local cluster for the Kyverno side of the demo: Kyverno AuthZ, the agents' scope and the
+# policy reports. OpenShell itself runs outside it, on the Mac's own gateway.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kyverno-agents
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # Kyverno AuthZ, which the OpenShell middleware adapter calls.
+      - containerPort: 30081
+        hostPort: 9081
+        listenAddress: "127.0.0.1"
+      # Policy Reporter UI.
+      - containerPort: 30082
+        hostPort: 8082
+        listenAddress: "127.0.0.1"

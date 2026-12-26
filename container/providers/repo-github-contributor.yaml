@@ -40,7 +40,9 @@ endpoints:
     protocol: mcp
     enforcement: enforce
     mcp:
-      versions: ["2025-03-26", "2025-06-18", "2025-11-25"]
+      # Not 2025-03-26: that revision allows JSON-RPC batches, and a request without MCP-Protocol-Version
+      # falls back to it. Later revisions refuse batches, so each tool call is checked on its own.
+      versions: ["2025-06-18", "2025-11-25"]
       allow_all_known_mcp_methods: true
     rules:
       - allow:
