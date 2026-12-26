@@ -88,16 +88,23 @@ assert rules.generated and rules.gates, "the pack loaded empty"
 print("organisation pack loads from the image copy:", rules.source, "|", len(rules.gates), "gate,", len(rules.generated), "generated globs")
 PYEOF
 
-echo "== workspace: script, toolchains and the shared skill"
+echo "== workspace and cluster helpers"
 test -x /usr/local/bin/assistant-workspace
+test -x /usr/local/lib/kyverno/cluster/download
+test -r /usr/local/lib/kyverno/cluster/require-team.yaml
+kyverno-cluster --help
+if kyverno-cluster test; then echo "test must require a running cluster" >&2; exit 1; fi
+kyverno-cluster down
 # The launcher a user extracts from the image (README: Quick start): every file it reads next to itself, and it must parse.
 for f in assistant assistant-docker restore-state.sh lib.sh policy.yaml providers/repo-github.yaml providers/repo-github-contributor.yaml; do
   test -f "/opt/kyverno/launcher/$f"
 done
 for f in assistant assistant-docker restore-state.sh lib.sh; do bash -n "/opt/kyverno/launcher/$f"; done
 for f in /usr/local/lib/kyverno/toolchains/*.sh /usr/local/bin/assistant-workspace; do bash -n "$f"; done
-test -f "$HERMES_HOME/profiles/maintainer/skills/workspace/SKILL.md"
-test -f "$HERMES_HOME/profiles/contributor/skills/workspace/SKILL.md"
+for profile in maintainer contributor; do
+  test -s "$HERMES_HOME/profiles/$profile/skills/workspace/SKILL.md"
+  test -s "$HERMES_HOME/profiles/$profile/skills/cluster/SKILL.md"
+done
 # The push guard refuses a force push, a push to main, a push to an unknown remote and a bare git clone, and lets a normal push to the
 # fork through; a contributor may not push to origin, a maintainer may.
 for kind in maintainer contributor; do
@@ -113,6 +120,6 @@ for kind in maintainer contributor; do
   if [ "$kind" = contributor ]; then guard "git push origin fix/x" | grep -q '"action": "block"'; else test "$(guard "git push origin fix/x")" = '{}'; fi
 done
 # The tools it downloads are fetched at run time (the build has no network); everything it needs to do that is here.
-for tool in curl jq tar xz sha256sum git make; do command -v "$tool" >/dev/null; done
+for tool in curl jq tar xz sha256sum git make openssl flock nohup; do command -v "$tool" >/dev/null; done
 
 rm -rf /tmp/providers
