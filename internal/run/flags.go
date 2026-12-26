@@ -154,6 +154,52 @@ func isAlnum(c rune) bool {
 	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
 }
 
+func validOpenShellVersion(v string) bool {
+	if v == "" {
+		return false
+	}
+	for _, c := range v {
+		ok := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '+' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validPackName(name string) bool {
+	if name == "" {
+		return false
+	}
+	c := rune(name[0])
+	if !isAlnum(c) {
+		return false
+	}
+	for _, c := range name[1:] {
+		if !isAlnum(c) && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func checkOrg(flags Flags, getenv func(string) string) error {
+	org := flags.Org
+	if org == "" && getenv != nil {
+		org = getenv("ASSISTANT_ORG")
+	}
+	if org == "" {
+		org = "kyverno"
+	}
+	if !validPackName(org) {
+		return fmt.Errorf("'%s' is not a valid pack name", org)
+	}
+	if !flags.Build && org != "kyverno" {
+		return fmt.Errorf("--org NAME bakes your pack into an image you build: add --build (the published image reads your pack from <owner>/.github/assistant-org.yaml instead)")
+	}
+	return nil
+}
+
 func providerEnvVar(p string) (string, bool) {
 	switch p {
 	case "anthropic":

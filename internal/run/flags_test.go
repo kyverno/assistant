@@ -1,6 +1,9 @@
 package run
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseFlags(t *testing.T) {
 	f, err := Parse([]string{
@@ -50,6 +53,37 @@ func TestValidSandboxName(t *testing.T) {
 func TestValidRepo(t *testing.T) {
 	if !validRepo("kyverno/assistant") || validRepo("nope") || validRepo("a/.") || validRepo("/x") {
 		t.Fatal("repo rules")
+	}
+}
+
+func TestValidOpenShellVersion(t *testing.T) {
+	if !validOpenShellVersion("v0.1.3") || !validOpenShellVersion("v0.1.3-rc1") {
+		t.Fatal("expected valid tags")
+	}
+	for _, bad := range []string{"", `v0.1.3"; rm -rf /`, "v0.1.3$(id)", "v0.1.3`id`", "v0.1.3|sh", "v0.1.3;id"} {
+		if validOpenShellVersion(bad) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestCheckOrg(t *testing.T) {
+	if err := checkOrg(Flags{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkOrg(Flags{Org: "kyverno"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	err := checkOrg(Flags{Org: "acme"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "--org NAME bakes your pack") {
+		t.Fatalf("got %v", err)
+	}
+	if err := checkOrg(Flags{Org: "acme", Build: true}, nil); err != nil {
+		t.Fatalf("build may use --org: %v", err)
+	}
+	err = checkOrg(Flags{Org: "bad name"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "not a valid pack name") {
+		t.Fatalf("got %v", err)
 	}
 }
 

@@ -42,7 +42,7 @@ func newInit(r sys.Runner) *cobra.Command {
 		Short:              "Write your organisation pack by answering questions (needs gh and python3)",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLauncher(cmd, r, append([]string{"init"}, args...))
+			return runLauncher(cmd, r, append([]string{"init"}, args...), nil)
 		},
 	}
 }
@@ -53,7 +53,7 @@ func newSetup(r sys.Runner) *cobra.Command {
 		Short:              "See what a repository lacks (pack, PR automation) and set it up (needs gh and python3)",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLauncher(cmd, r, append([]string{"setup"}, args...))
+			return runLauncher(cmd, r, append([]string{"setup"}, args...), nil)
 		},
 	}
 }
@@ -70,14 +70,19 @@ func runAssistant(cmd *cobra.Command, r sys.Runner, args []string) error {
 	}
 	err = run.Execute(cmd.Context(), h, flags)
 	if run.Fallback(err) {
-		return runLauncher(cmd, r, args)
+		cfg := config.File{}
+		if cfgPath != "" {
+			cfg, _ = config.Load(cfgPath)
+		}
+		plan := run.PlanLauncherFallback(args, flags, cfg, os.Getenv)
+		return runLauncher(cmd, r, plan.Args, plan.Env)
 	}
 	return err
 }
 
 // runLauncher copies the launcher out of the image (cached per image) and replaces kai with it.
 // `kai init`, `kai setup` and `kai run --no-openshell` still use it for one release.
-func runLauncher(cmd *cobra.Command, r sys.Runner, args []string) error {
+func runLauncher(cmd *cobra.Command, r sys.Runner, args []string, extraEnv []string) error {
 	if slices.Contains(args, "--build") {
 		return errors.New("--build needs a clone of kyverno/assistant: run `make run ARGS=...` there instead")
 	}
@@ -89,6 +94,7 @@ func runLauncher(cmd *cobra.Command, r sys.Runner, args []string) error {
 	if err != nil {
 		return err
 	}
-	env := append(os.Environ(), "ASSISTANT_IMAGE="+img)
+	env := append(os.Environ(), extraEnv...)
+	env = append(env, "ASSISTANT_IMAGE="+img)
 	return launcher.Exec(path, args, env)
 }

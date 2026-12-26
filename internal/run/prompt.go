@@ -3,16 +3,18 @@ package run
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 // TTY asks on the process terminal.
 type TTY struct{}
 
 func (TTY) IsTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+	return term.IsTerminal(int(os.Stdin.Fd()))
 }
 
 func (TTY) ReadLine(prompt string) (string, error) {
@@ -22,5 +24,24 @@ func (TTY) ReadLine(prompt string) (string, error) {
 }
 
 func (TTY) ReadSecret(prompt string) (string, error) {
-	return TTY{}.ReadLine("  " + prompt + ": ")
+	return readSecret(os.Stdin, os.Stderr, prompt, term.IsTerminal(int(os.Stdin.Fd())))
+}
+
+// readSecret reads a credential. On a TTY it turns echo off, restores the terminal afterwards,
+// and prints a newline. Off a TTY (pipes, tests) it falls back to a plain line.
+func readSecret(in *os.File, errw io.Writer, prompt string, tty bool) (string, error) {
+	fmt.Fprintf(errw, "  %s: ", prompt)
+	if tty {
+		b, err := term.ReadPassword(int(in.Fd()))
+		fmt.Fprintln(errw)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	s, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && err != io.EOF {
+		return strings.TrimSpace(s), err
+	}
+	return strings.TrimSpace(s), nil
 }

@@ -2,7 +2,10 @@ package run
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,6 +219,9 @@ func (s *session) acquireSlack(ctx context.Context) error {
 			s.fail("no Slack token entered (this step needs a terminal to ask for it)")
 			return fmt.Errorf("no Slack token entered (this step needs a terminal to ask for it)")
 		}
+		if err := s.checkSlackToken(ctx, s.slackTok); err != nil {
+			return err
+		}
 	}
 	s.slackCh = s.h.getenv("ASSISTANT_SLACK_CHANNEL")
 	if s.slackCh == "" && s.h.Prompt != nil {
@@ -245,6 +251,54 @@ func (s *session) acquireSlack(ctx context.Context) error {
 	}
 	s.slackTZ = slackTZ()
 	return nil
+}
+
+func (s *session) checkSlackToken(ctx context.Context, token string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://slack.com/api/auth.test", nil)
+	if err != nil {
+		s.info("could not check the token with Slack — continuing")
+		return nil
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := s.h.http().Do(req)
+	if err != nil {
+		s.info("could not check the token with Slack — continuing")
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		s.info("could not check the token with Slack — continuing")
+		return nil
+	}
+	var parsed struct {
+		OK    *bool  `json:"ok"`
+		Error string `json:"error"`
+		Team  string `json:"team"`
+	}
+	if json.Unmarshal(body, &parsed) != nil || parsed.OK == nil {
+		text := string(body)
+		switch {
+		case strings.Contains(text, `"ok":true`):
+			s.pass("Slack accepts the token")
+		case strings.Contains(text, `"ok":false`):
+			s.fail("Slack rejected the token: ")
+			return msgError("Slack rejected the token")
+		default:
+			s.info("could not check the token with Slack — continuing")
+		}
+		return nil
+	}
+	if *parsed.OK {
+		msg := "Slack accepts the token"
+		if parsed.Team != "" {
+			msg += " (workspace: " + parsed.Team + ")"
+		}
+		s.pass(msg)
+		return nil
+	}
+	s.fail("Slack rejected the token: " + parsed.Error)
+	return msgError("Slack rejected the token: " + parsed.Error)
 }
 
 func slackTZ() string {

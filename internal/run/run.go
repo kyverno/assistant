@@ -50,6 +50,9 @@ func Execute(ctx context.Context, h Host, flags Flags) error {
 		_, err := fmt.Fprint(h.stdout(), Help())
 		return err
 	}
+	if err := checkOrg(flags, h.getenv); err != nil {
+		return err
+	}
 	if flags.Build {
 		return fmt.Errorf("--build needs a clone of kyverno/assistant: run `make run ARGS=...` there instead")
 	}
@@ -247,9 +250,15 @@ func (s *session) preflight(ctx context.Context) error {
 		if ver == "" {
 			ver = openShellVersion
 		}
+		if !validOpenShellVersion(ver) {
+			msg := "invalid OPENSHELL_VERSION '" + ver + "'"
+			s.fail(msg)
+			return fmt.Errorf("%s", msg)
+		}
 		s.info("installing OpenShell " + ver + " (CLI and background gateway)...")
 		url := "https://raw.githubusercontent.com/NVIDIA/OpenShell/" + ver + "/install.sh"
-		if _, err := s.h.combined(ctx, "sh", "-c", "curl -LsSf \""+url+"\" | OPENSHELL_VERSION=\""+ver+"\" sh"); err != nil {
+		// Version and URL travel as positional parameters, never interpolated into the script.
+		if _, err := s.h.combined(ctx, "sh", "-c", `curl -LsSf "$1" | OPENSHELL_VERSION="$2" sh`, "kai-openshell", url, ver); err != nil {
 			s.fail("OpenShell install failed")
 			return msgError("OpenShell install failed")
 		}
