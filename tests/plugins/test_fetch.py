@@ -171,6 +171,29 @@ class Gate(Base):
         self.assertFalse(any("issues(" in q for q in gh.calls))
 
 
+class CrossReferences(Base):
+    def test_a_body_dependency_outside_the_candidate_set_is_resolved(self):
+        self.github([pr_node(1, body="Depends on https://github.com/acme/widget/pull/99 and #98")])
+        resolved = {
+            98: {"number": 98, "kind": "pr", "state": "MERGED", "title": "PR 98"},
+            99: {"number": 99, "kind": "pr", "state": "OPEN", "title": "PR 99"},
+        }
+        with mock.patch.object(fetch, "_resolve_ref_state", side_effect=lambda _o, _n, num: resolved[num]):
+            pr = fetch.fetch_pr_candidates(REPO, "label:ready")["prs"][0]
+        self.assertEqual([r["number"] for r in pr["external_references"]], [98, 99])
+
+    def test_a_negated_or_foreign_reference_is_not_resolved(self):
+        self.github([
+            pr_node(1, body="no longer depends on #99"),
+            pr_node(2, body="Depends on other/repo#98"),
+        ])
+        with mock.patch.object(fetch, "_resolve_ref_state") as resolve:
+            prs = {p["number"]: p for p in fetch.fetch_pr_candidates(REPO, "label:ready")["prs"]}
+        resolve.assert_not_called()
+        self.assertNotIn("external_references", prs[1])
+        self.assertNotIn("external_references", prs[2])
+
+
 class CompetingPrs(Base):
     def test_other_prs_closing_the_same_issue_come_with_every_pr(self):
         self.github([pr_node(1, closing=[issue_ref(50, (1, "OPEN"), (2, "OPEN"), (3, "MERGED"))])])

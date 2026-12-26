@@ -23,8 +23,9 @@ import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
+from .cross_ref import extract_cross_references
 from .pack import PackError, Rules, load as load_pack
-from .sequencer import CROSS_REF_PATTERN, gate_blocked, pr_from_dict
+from .sequencer import gate_blocked, pr_from_dict
 
 _GRAPHQL_URL = "https://api.github.com/graphql"
 _USER_AGENT = "repo-intel-fetch-plugin"
@@ -916,12 +917,7 @@ def collect_prs(repo: str, search_query: str, limit: int = 15,
     for p in prs:
         if "error" in p or "external_references" in p:
             continue
-        refs: set[int] = set()
-        for match in CROSS_REF_PATTERN.finditer(p.get("body") or ""):
-            repo_part, num_str = match.group(1), match.group(2)
-            if repo_part and repo_part.lower() != current_repo:
-                continue
-            refs.add(int(num_str))
+        refs = extract_cross_references(p.get("body") or "", current_repo)
         external = {r for r in refs if r not in fetched_numbers and r != p["number"]}
         if external:
             refs_by_pr[p["number"]] = external

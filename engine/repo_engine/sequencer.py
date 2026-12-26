@@ -32,19 +32,11 @@ organisation pack (pack.py), never from this file. With no pack those tiers are 
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .cross_ref import extract_cross_references
 from .pack import Rules
-
-# Covers real phrasing variants seen in the wild, not just the canonical form: "Parent:
-# #17701", "Stacks on top of #17695", "depends on owner/repo#17720", "Blocked by #N".
-CROSS_REF_PATTERN = re.compile(
-    r"\b(?:depends on|blocked by|requires|stack(?:s|ed)?\s+on(?:\s+top\s+of)?|parent)\b"
-    r"\s*:?\s*(?:([\w.-]+/[\w.-]+))?#(\d+)",
-    re.IGNORECASE,
-)
 
 
 _TIER_RANK = {"GENERATED": 0, "API_SURFACE": 1, "CRITICAL": 2, "TEST_ONLY": 3, "STANDARD": 4}
@@ -145,10 +137,7 @@ def build_hard_edges(prs: list[PR], repo_default_branch: str, rules: Rules,
                 edges.append((base_pr.number, p.number, "stacked"))
 
         # 3. Explicit body reference.
-        for match in CROSS_REF_PATTERN.finditer(p.body):
-            if match.group(1) and (repo is None or match.group(1).lower() != repo.lower()):
-                continue   # names another repository: not about a candidate with that number
-            ref = int(match.group(2))
+        for ref in extract_cross_references(p.body, repo or ""):
             if ref in by_number and ref != p.number:
                 edges.append((ref, p.number, "explicit reference"))
 
