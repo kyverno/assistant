@@ -97,17 +97,45 @@ func (h Host) combined(ctx context.Context, name string, args ...string) (string
 }
 
 func (h Host) combinedEnv(ctx context.Context, env []string, name string, args ...string) (string, error) {
-	if c, ok := h.Runner.(sys.EnvRunner); ok {
-		return c.CombinedEnv(ctx, env, name, args...)
+	c, ok := h.Runner.(sys.EnvRunner)
+	if !ok {
+		return "", errNoEnvRunner
 	}
-	return h.combined(ctx, name, args...)
+	return c.CombinedEnv(ctx, env, name, args...)
 }
 
 func (h Host) outputEnv(ctx context.Context, env []string, name string, args ...string) (string, error) {
-	if c, ok := h.Runner.(sys.EnvRunner); ok {
-		return c.OutputEnv(ctx, env, name, args...)
+	c, ok := h.Runner.(sys.EnvRunner)
+	if !ok {
+		return "", errNoEnvRunner
 	}
-	return h.Runner.Output(ctx, name, args...)
+	return c.OutputEnv(ctx, env, name, args...)
+}
+
+func (h Host) interactive(ctx context.Context, name string, args ...string) error {
+	i, ok := h.Runner.(sys.InteractiveRunner)
+	if !ok {
+		return errNoInteractiveRunner
+	}
+	return i.Interactive(ctx, name, args...)
+}
+
+// errNoEnvRunner is returned when a command needs a stripped or secret environment
+// and the Runner cannot apply one. Falling back to Output would leak ambient tokens.
+var errNoEnvRunner = envRunnerError{}
+
+type envRunnerError struct{}
+
+func (envRunnerError) Error() string {
+	return "runner cannot apply a custom environment"
+}
+
+var errNoInteractiveRunner = interactiveRunnerError{}
+
+type interactiveRunnerError struct{}
+
+func (interactiveRunnerError) Error() string {
+	return "runner cannot attach a command to the terminal"
 }
 
 func withEnv(base []string, kv ...string) []string {

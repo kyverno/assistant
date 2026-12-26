@@ -417,7 +417,7 @@ func (s *session) maybeSetup(ctx context.Context) {
 		s.info("setup did not finish; run 'assistant setup " + s.repo + "' to try again")
 		return
 	}
-	if _, err := s.h.combined(ctx, "python3", script, "--setup", s.repo); err != nil {
+	if err := s.h.interactive(ctx, "python3", script, "--setup", s.repo); err != nil {
 		s.info("setup did not finish; run 'assistant setup " + s.repo + "' to try again")
 	}
 }

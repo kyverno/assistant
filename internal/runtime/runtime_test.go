@@ -61,6 +61,14 @@ func TestProfileListed(t *testing.T) {
 	}
 }
 
+func TestProviderCreateFailClosedWithoutEnvRunner(t *testing.T) {
+	o := OpenShell{R: fake{out: map[string]string{}}}
+	_, err := o.ProviderCreate(context.Background(), []string{"REPO_GITHUB_TOKEN=secret"}, "assistant-repo-github", "REPO_GITHUB_TOKEN")
+	if err == nil || !strings.Contains(err.Error(), "cannot apply a custom environment") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestForwardListed(t *testing.T) {
 	o := OpenShell{R: fake{out: map[string]string{
 		"openshell forward list": "ID SANDBOX HOST PORT\n1 assistant-maint 127.0.0.1 9219\n",

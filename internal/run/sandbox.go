@@ -211,23 +211,23 @@ func (s *session) saveState(ctx context.Context, dest string) error {
 	if err != nil || st.Size() == 0 {
 		return fmt.Errorf("empty state")
 	}
-	s.saveWorkspace(ctx, dest)
-	return nil
+	return s.saveWorkspace(ctx, dest)
 }
 
-func (s *session) saveWorkspace(ctx context.Context, dest string) {
+func (s *session) saveWorkspace(ctx context.Context, dest string) error {
 	skip := "--exclude=.toolchains"
 	if s.flags.KeepCaches {
 		skip = ""
 	}
 	cmd := "tar -cf /sandbox/assistant-workspace.tar -C /sandbox " + skip + " --exclude=./assistant-workspace.tar --exclude=./kyverno-state.tar --exclude=./restore-state.sh ."
 	if _, err := s.os.Exec(ctx, s.sandbox, "sh", "-c", cmd); err != nil {
-		return
+		return err
 	}
 	if err := s.os.Download(ctx, s.sandbox, "/sandbox/assistant-workspace.tar", dest+"/"); err != nil {
-		return
+		return err
 	}
 	s.info("workspace saved")
+	return nil
 }
 
 func (s *session) restoreState(ctx context.Context, src string) error {

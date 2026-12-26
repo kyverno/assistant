@@ -25,10 +25,11 @@ func (o OpenShell) combined(ctx context.Context, args ...string) (string, error)
 }
 
 func (o OpenShell) combinedEnv(ctx context.Context, env []string, args ...string) (string, error) {
-	if c, ok := o.R.(sys.EnvRunner); ok {
-		return c.CombinedEnv(ctx, env, "openshell", args...)
+	c, ok := o.R.(sys.EnvRunner)
+	if !ok {
+		return "", fmt.Errorf("openshell runner cannot apply a custom environment")
 	}
-	return o.combined(ctx, args...)
+	return c.CombinedEnv(ctx, env, "openshell", args...)
 }
 
 // Version is the first line of `openshell --version`.

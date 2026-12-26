@@ -14,17 +14,18 @@ import (
 )
 
 type fakeRunner struct {
-	missing   map[string]bool
-	out       map[string]string
-	fail      map[string]bool
-	calls     []string
-	envCalls  []string
-	sandbox   string // list body
-	providers map[string]bool
-	profiles  map[string]bool
-	created   bool
-	deleted   bool
-	download  func(dest string)
+	missing     map[string]bool
+	out         map[string]string
+	fail        map[string]bool
+	calls       []string
+	envCalls    []string
+	sandbox     string // list body
+	providers   map[string]bool
+	profiles    map[string]bool
+	created     bool
+	deleted     bool
+	download    func(dest string) error
+	interactive []string
 }
 
 func (f *fakeRunner) key(name string, args ...string) string {
@@ -78,7 +79,9 @@ func (f *fakeRunner) Combined(_ context.Context, name string, args ...string) (s
 	}
 	if name == "openshell" && len(args) >= 2 && args[0] == "sandbox" && args[1] == "download" && f.download != nil {
 		dest := args[len(args)-1]
-		f.download(dest)
+		if err := f.download(dest); err != nil {
+			return "", err
+		}
 		return "", nil
 	}
 	if name == "openshell" && len(args) >= 2 && args[0] == "sandbox" && args[1] == "upload" {
@@ -165,7 +168,9 @@ func (f *fakeRunner) Start(_ context.Context, _ io.Writer, name string, args ...
 }
 
 func (f *fakeRunner) Interactive(_ context.Context, name string, args ...string) error {
-	f.calls = append(f.calls, f.key(name, args...))
+	key := f.key(name, args...)
+	f.calls = append(f.calls, key)
+	f.interactive = append(f.interactive, key)
 	return nil
 }
 
@@ -497,10 +502,11 @@ func TestRunCreatesSandbox(t *testing.T) {
 
 func TestRunUpgrade(t *testing.T) {
 	r := healthyRunner()
-	r.download = func(dest string) {
+	r.download = func(dest string) error {
 		dir := strings.TrimSuffix(dest, "/")
 		_ = os.WriteFile(filepath.Join(dir, "kyverno-state.tar"), []byte("state"), 0o600)
 		_ = os.WriteFile(filepath.Join(dir, "assistant-workspace.tar"), []byte("work"), 0o600)
+		return nil
 	}
 	h, stdout, _ := testHost(t, r)
 	if err := Execute(context.Background(), h, Flags{Profile: "maintainer", Upgrade: true, NoAttach: true}); err != nil {
@@ -516,7 +522,7 @@ func TestRunUpgrade(t *testing.T) {
 
 func TestRunUpgradeSaveFails(t *testing.T) {
 	r := healthyRunner()
-	r.download = func(string) {}
+	r.download = func(string) error { return nil }
 	h, _, _ := testHost(t, r)
 	err := Execute(context.Background(), h, Flags{Profile: "maintainer", Upgrade: true, NoAttach: true})
 	if err == nil || !strings.Contains(err.Error(), "could not save the state") {
@@ -739,6 +745,9 @@ func TestRunSetupInvoked(t *testing.T) {
 	if !r.called("python3 /tmp/assistant-init --setup kyverno/assistant") {
 		t.Fatalf("expected setup: %v\n%s", r.calls, stdout.String())
 	}
+	if len(r.interactive) != 1 || r.interactive[0] != "python3 /tmp/assistant-init --setup kyverno/assistant" {
+		t.Fatalf("setup must run interactively: %v", r.interactive)
+	}
 	if !strings.Contains(stdout.String(), "Is kyverno/assistant set up for the assistant?") {
 		t.Fatalf("%s", stdout.String())
 	}
@@ -795,6 +804,25 @@ func TestRunSetupSkipped(t *testing.T) {
 				t.Fatalf("setup should be skipped: %v", r.calls)
 			}
 		})
+	}
+}
+
+func TestRunUpgradeWorkspaceSaveFails(t *testing.T) {
+	r := healthyRunner()
+	r.download = func(dest string) error {
+		dir := strings.TrimSuffix(dest, "/")
+		if _, err := os.Stat(filepath.Join(dir, "kyverno-state.tar")); err != nil {
+			return os.WriteFile(filepath.Join(dir, "kyverno-state.tar"), []byte("state"), 0o600)
+		}
+		return errors.New("workspace download failed")
+	}
+	h, _, _ := testHost(t, r)
+	err := Execute(context.Background(), h, Flags{Profile: "maintainer", Upgrade: true, NoAttach: true})
+	if err == nil || !strings.Contains(err.Error(), "could not save the state") {
+		t.Fatalf("got %v", err)
+	}
+	if r.deleted {
+		t.Fatal("SandboxDelete must not run when workspace backup fails")
 	}
 }
 
