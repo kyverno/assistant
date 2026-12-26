@@ -191,6 +191,14 @@ enough: you then own that check and no longer receive changes to it. Fields avai
 
 ## Safety and rollout
 
+Readiness checks `gh api rate_limit` before discovery and before each PR. When
+REST or GraphQL remaining quota is below `READINESS_RATE_LIMIT_THRESHOLD`
+(default 50), the run exits 0 without failing the check so the hourly sweep can
+catch up. Secondary rate-limit responses (HTTP 403/429) are retried with
+`Retry-After` or bounded exponential backoff and jitter
+(`READINESS_RATE_LIMIT_MAX_RETRIES`, default 4); if they persist, the run still
+exits 0.
+
 Readiness finishes label/check/thread pagination before evaluation. Missing CI
 data and pending/gated workflows are not ready; failed lookups and partial data
 never prove readiness. A remaining truncated connection may remove a stale

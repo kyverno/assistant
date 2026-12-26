@@ -2,6 +2,97 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
+# Keep the dry-run / GraphQL validation wrapper, then retry secondary rate limits around it.
+eval "_common_gh() $(declare -f gh | tail -n +2)"
+
+READINESS_RATE_LIMIT_THRESHOLD="${READINESS_RATE_LIMIT_THRESHOLD:-50}"
+READINESS_RATE_LIMIT_MAX_RETRIES="${READINESS_RATE_LIMIT_MAX_RETRIES:-4}"
+[[ "$READINESS_RATE_LIMIT_THRESHOLD" =~ ^[0-9]+$ ]] || READINESS_RATE_LIMIT_THRESHOLD=50
+[[ "$READINESS_RATE_LIMIT_MAX_RETRIES" =~ ^[0-9]+$ ]] || READINESS_RATE_LIMIT_MAX_RETRIES=4
+
+rate_limit_skip() {
+  echo "GitHub API remaining quota is low or a secondary rate limit persisted; skipping remaining readiness work so the hourly sweep can catch up."
+  exit 0
+}
+trap 'if [[ -f .rate-limit-exhausted ]]; then rate_limit_skip; fi' USR1
+
+is_secondary_rate_limit() {
+  local text="$1"
+  [[ "$text" == *[Ss]econdary\ rate\ limit* ]] && return 0
+  [[ "$text" == *API\ rate\ limit\ exceeded* ]] && return 0
+  [[ "$text" == *HTTP\ 429* ]] && return 0
+  [[ "$text" == *HTTP\ 403* && "$text" == *[Rr]ate\ limit* ]] && return 0
+  return 1
+}
+
+retry_after_seconds() {
+  local text="$1" fallback="$2" parsed jitter
+  parsed=$(printf '%s\n' "$text" | sed -n 's/.*[Rr]etry-[Aa]fter:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  if [[ "$parsed" =~ ^[0-9]+$ ]]; then
+    printf '%s\n' "$parsed"
+    return 0
+  fi
+  jitter=$((RANDOM % 3))
+  printf '%s\n' "$((fallback + jitter))"
+}
+
+gh() {
+  local attempt=0 status pause errfile outfile err
+  local delay=1
+  errfile=$(mktemp)
+  outfile=$(mktemp)
+  while :; do
+    status=0
+    _common_gh "$@" >"$outfile" 2>"$errfile" || status=$?
+    if [[ "$status" -eq 0 ]]; then
+      cat "$outfile"
+      cat "$errfile" >&2
+      rm -f -- "$outfile" "$errfile"
+      return 0
+    fi
+    err=$(cat "$errfile")
+    cat "$errfile" >&2
+    if ! is_secondary_rate_limit "$err $(cat "$outfile")"; then
+      cat "$outfile"
+      rm -f -- "$outfile" "$errfile"
+      return "$status"
+    fi
+    if (( attempt >= READINESS_RATE_LIMIT_MAX_RETRIES )); then
+      echo "::warning::GitHub API rate limit persisted after ${READINESS_RATE_LIMIT_MAX_RETRIES} retries; skipping remaining readiness work so the hourly sweep can catch up." >&2
+      : > .rate-limit-exhausted
+      rm -f -- "$outfile" "$errfile"
+      kill -USR1 $$ 2>/dev/null || true
+      return "$status"
+    fi
+    pause=$(retry_after_seconds "$err" "$delay")
+    echo "GitHub secondary rate limit; retry $((attempt + 1))/${READINESS_RATE_LIMIT_MAX_RETRIES} after ${pause}s." >&2
+    sleep "$pause"
+    delay=$((delay * 2))
+    if (( delay > 32 )); then delay=32; fi
+    attempt=$((attempt + 1))
+  done
+}
+
+ensure_rate_limit_budget() {
+  local payload core graphql
+  [[ -f .rate-limit-exhausted ]] && rate_limit_skip
+  if ! payload=$(gh api rate_limit); then
+    [[ -f .rate-limit-exhausted ]] && rate_limit_skip
+    echo "::warning::Could not read GitHub API rate limit; continuing."
+    return 0
+  fi
+  core=$(jq -r '.resources.core.remaining // .rate.remaining // empty' <<< "$payload")
+  graphql=$(jq -r '.resources.graphql.remaining // empty' <<< "$payload")
+  if [[ "$core" =~ ^[0-9]+$ ]] && (( core < READINESS_RATE_LIMIT_THRESHOLD )); then
+    echo "REST remaining ${core} is below ${READINESS_RATE_LIMIT_THRESHOLD}."
+    rate_limit_skip
+  fi
+  if [[ "$graphql" =~ ^[0-9]+$ ]] && (( graphql < READINESS_RATE_LIMIT_THRESHOLD )); then
+    echo "GraphQL remaining ${graphql} is below ${READINESS_RATE_LIMIT_THRESHOLD}."
+    rate_limit_skip
+  fi
+}
+
 case "$EVENT_NAME" in
   pull_request_target)
     # Same eligibility as the sweep: non-draft, not Dependabot's (dependabot-merge-triage.yaml owns those).
@@ -27,6 +118,8 @@ else
   echo "Processing PR(s): $(cat qualifying-numbers.json)"
 fi
 
+
+ensure_rate_limit_budget
 
 if [[ "$mode" == "sweep" ]]; then
 # Cheap fields only — the full payload for all ~300+ open PRs times out the GraphQL API.
@@ -326,8 +419,10 @@ NUDGE_WINDOW_DAYS=7
 # Each PR is fetched just before it is evaluated, not all up front, so a sweep never acts on a snapshot taken
 # minutes earlier while a single-PR run, in its own concurrency group, has since acted on newer state.
 for number in $(jq -r '.[]' qualifying-numbers.json); do
+  ensure_rate_limit_budget
   : > pr-details.jsonl
   if ! fetch_pr_details; then
+    [[ -f .rate-limit-exhausted ]] && rate_limit_skip
     echo "::warning::PR #$number: detail fetch failed — skipping this PR."
     fetch_failures=$((fetch_failures + 1))
     continue

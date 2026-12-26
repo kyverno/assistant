@@ -73,7 +73,8 @@ class AutomationTests(unittest.TestCase):
         (self.work / "bin").mkdir()
         shutil.copyfile(ACTION / "tests/gh", self.work / "bin/gh")
         (self.work / "bin/gh").chmod(0o755)
-        (self.work / "bin/sleep").write_text("#!/bin/sh\nexit 0\n")
+        (self.work / "bin/sleep").write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"${GH_FIXTURE%/*}/sleep-calls.txt\"\nexit 0\n")
         (self.work / "bin/sleep").chmod(0o755)
         for file in ("pr-management.json", "pr-readiness-checks.yml", "labels.yml"):
             shutil.copyfile(CONFIG / file, self.work / ".github" / file)
@@ -1026,6 +1027,96 @@ class AutomationTests(unittest.TestCase):
         self.run_action(dry=True, shell="handle_needs_author 1")
         self.assertEqual(self.mutations, [])
         self.assertFalse(any(any("minimizeComment" in a for a in c) for c in self.calls))
+
+    def rate_limit_calls(self):
+        return [call for call in self.calls if call[:2] == ["api", "rate_limit"]]
+
+    def sleep_calls(self):
+        path = self.work / "sleep-calls.txt"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_rate_limit_happy_path_still_marks_ready(self):
+        result = self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        self.assertTrue(self.rate_limit_calls())
+        self.assertNotIn("skipping remaining readiness", result.stdout)
+
+    def test_low_rest_remaining_skips_without_failing(self):
+        self.fixture["rate_limit_core_remaining"] = 10
+        self.fixture["rate_limit_graphql_remaining"] = 5000
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertIn("remaining", result.stdout.lower())
+        self.assertNotIn("::error::", result.stdout + result.stderr)
+
+    def test_low_graphql_remaining_skips_without_failing(self):
+        self.fixture["rate_limit_core_remaining"] = 5000
+        self.fixture["rate_limit_graphql_remaining"] = 10
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertIn("remaining", result.stdout.lower())
+        self.assertNotIn("::error::", result.stdout + result.stderr)
+
+    def test_rate_limit_threshold_is_configurable(self):
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "5"
+        self.fixture["rate_limit_core_remaining"] = 10
+        self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        (self.work / "calls.jsonl").unlink(missing_ok=True)
+        self.env["READINESS_RATE_LIMIT_THRESHOLD"] = "20"
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertIn("remaining", result.stdout.lower())
+
+    def test_secondary_rate_limit_retries_and_succeeds(self):
+        self.fixture["secondary_rate_limit_failures"] = 2
+        self.fixture["secondary_rate_limit_status"] = 403
+        self.fixture["secondary_retry_after"] = 2
+        result = self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+        self.assertIn("secondary rate limit", result.stdout.lower() + result.stderr.lower())
+        self.assertIn("2", self.sleep_calls())
+
+    def test_http_429_rate_limit_retries_and_succeeds(self):
+        self.fixture["secondary_rate_limit_failures"] = 1
+        self.fixture["secondary_rate_limit_status"] = 429
+        self.run_action()
+        self.assertTrue(any("--add-label" in call and "ready-for-review" in call for call in self.mutations))
+
+    def test_secondary_rate_limit_exits_cleanly_after_max_retries(self):
+        self.env["READINESS_RATE_LIMIT_MAX_RETRIES"] = "2"
+        self.fixture["secondary_rate_limit_always"] = True
+        result = self.run_action()
+        self.assertEqual(self.mutations, [])
+        self.assertNotIn("::error::", result.stdout + result.stderr)
+        self.assertTrue(self.sleep_calls())
+
+    def test_fifty_pr_burst_respects_rate_limit_guard(self):
+        self.fixture["rate_limit_core_remaining"] = 8
+        self.fixture["rate_limit_graphql_remaining"] = 8
+        for number in range(1, 51):
+            self.event = {"pull_request": {"number": number, "draft": False, "user": {"login": "contributor"}}}
+            (self.work / "calls.jsonl").unlink(missing_ok=True)
+            result = self.run_action()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.mutations, [], f"PR #{number} mutated under a low rate-limit budget")
+        # A sweep of 50 PRs also stops cleanly once remaining quota drops below the threshold.
+        self.env["GITHUB_EVENT_NAME"] = "schedule"
+        self.fixture["rate_limit_core_remaining"] = 5000
+        self.fixture["rate_limit_graphql_remaining"] = 5000
+        self.fixture["rate_limit_sequence"] = (
+            [{"core": 5000, "graphql": 5000}] * 3 + [{"core": 4, "graphql": 4}]
+        )
+        self.fixture["discovery"] = {
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+            "nodes": [{"number": n, "isDraft": False, "closingIssuesReferences": connection([])} for n in range(1, 51)],
+        }
+        (self.work / "calls.jsonl").unlink(missing_ok=True)
+        result = self.run_action()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        ready = [call for call in self.mutations if "--add-label" in call and "ready-for-review" in call]
+        self.assertLess(len(ready), 50)
+        self.assertNotIn("::error::", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

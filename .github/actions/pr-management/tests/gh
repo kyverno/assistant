@@ -12,6 +12,24 @@ fixture = json.loads(fixture_path.read_text())
 with open(os.environ["GH_CALLS"], "a") as log:
     log.write(json.dumps(args) + "\n")
 
+# Secondary rate-limit simulation: fail the next N calls, or every call, then recover.
+state_path = Path(str(fixture_path) + ".state")
+state = json.loads(state_path.read_text()) if state_path.exists() else {"secondary_failures": 0}
+remaining_failures = fixture.get("secondary_rate_limit_failures", 0) - state["secondary_failures"]
+if fixture.get("secondary_rate_limit_always") or remaining_failures > 0:
+    state["secondary_failures"] = state.get("secondary_failures", 0) + 1
+    state_path.write_text(json.dumps(state))
+    status = fixture.get("secondary_rate_limit_status", 403)
+    retry_after = fixture.get("secondary_retry_after")
+    if retry_after is not None:
+        print(f"Retry-After: {retry_after}", file=sys.stderr)
+    if status == 429:
+        print("HTTP 429: API rate limit exceeded", file=sys.stderr)
+    else:
+        print("HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+              file=sys.stderr)
+    sys.exit(1)
+
 
 def emit(value):
     print(json.dumps(value))
@@ -22,6 +40,25 @@ def fail(message):
     print(message, file=sys.stderr)
     sys.exit(1)
 
+
+if args[:2] == ["api", "rate_limit"]:
+    sequence = fixture.get("rate_limit_sequence")
+    if sequence:
+        current = sequence.pop(0)
+        fixture["rate_limit_sequence"] = sequence
+        fixture_path.write_text(json.dumps(fixture))
+        core = current.get("core", current.get("remaining", 5000))
+        graphql = current.get("graphql", core)
+    else:
+        core = fixture.get("rate_limit_core_remaining", 5000)
+        graphql = fixture.get("rate_limit_graphql_remaining", core)
+    emit({
+        "resources": {
+            "core": {"limit": 5000, "remaining": core, "reset": 0, "used": 0},
+            "graphql": {"limit": 5000, "remaining": graphql, "reset": 0, "used": 0},
+        },
+        "rate": {"limit": 5000, "remaining": core, "reset": 0, "used": 0},
+    })
 
 if args[:2] == ["api", "graphql"]:
     query = next(a[6:] for a in args if a.startswith("query="))
