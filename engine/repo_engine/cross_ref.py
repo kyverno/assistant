@@ -26,10 +26,18 @@ _KEYWORD = re.compile(
     r"\b(?:stacks on|stacked on|stack on)\b|"
     r"\bsupersedes\b|"
     r"\brequires\b|"
-    r"\bpart of\b|"
-    r"\bparent(?:\s+(?:pr|issue|pull request))?\s*:|"
-    r"\bparent\s+(?:pr|issue|pull request)\b|"
-    r"\bparent\s+is\b"
+    r"\bpart of\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Parent declarations are only dependencies when they open the clause. Mid-sentence
+# prose such as "Fixes the parent PR #72 selector bug" is not a dependency.
+_PARENT_KEYWORD = re.compile(
+    r"^parent(?:"
+    r"(?:\s+(?:pr|issue|pull request))?\s*:|"
+    r"\s+(?:pr|issue|pull request)\b|"
+    r"\s+is\b"
     r")",
     re.IGNORECASE,
 )
@@ -62,7 +70,7 @@ _BARE = re.compile(r"#(?P<num>\d+)\b")
 _REF_PREFIX = re.compile(r"(?:(?:pull\s+request|pr|issue)\s+)", re.IGNORECASE)
 _LIST_SEP = re.compile(r"\s*(?:,|/|&|\band\b|\bor\b)\s*", re.IGNORECASE)
 _MD_LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
-_OPEN_WRAP = "<(["
+_OPEN_WRAP = "<("
 _CLOSE_WRAP = ">])."
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
@@ -123,6 +131,9 @@ def _restore(text: str, urls: list[str]) -> str:
 
 def _refs_in_clause(clause: str, target_repo: str) -> set[int]:
     found: set[int] = set()
+    parent = _PARENT_KEYWORD.match(clause)
+    if parent:
+        found.update(_refs_after(clause[parent.end() :], target_repo))
     for match in _KEYWORD.finditer(clause):
         prefix = clause[: match.start()]
         if _NEGATION.search(prefix):

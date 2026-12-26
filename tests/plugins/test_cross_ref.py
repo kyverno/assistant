@@ -36,6 +36,9 @@ class IssueGaps(unittest.TestCase):
 
     def test_parent_prose_is_not_a_dependency(self):
         self.assertEqual(refs("Fixes the parent #72 selector bug"), set())
+        self.assertEqual(refs("Fixes the parent PR #72 selector bug"), set())
+        self.assertEqual(refs("Updates the parent issue #72 handler"), set())
+        self.assertEqual(refs("the parent issue #72"), set())
 
     def test_fetch_and_sequencer_share_one_extractor(self):
         self.assertIs(fetch.extract_cross_references, extract_cross_references)
@@ -118,6 +121,21 @@ class RepoFiltering(unittest.TestCase):
         self.assertEqual(refs("Depends on [#72](https://github.com/kyverno/kyverno/pull/72)"), {72})
         self.assertEqual(refs("(Depends on https://github.com/kyverno/kyverno/pull/72)"), {72})
 
+    def test_descriptive_markdown_link_labels_extract_the_target_url(self):
+        self.assertEqual(
+            refs("Depends on [the prerequisite](https://github.com/kyverno/kyverno/pull/72)"),
+            {72},
+        )
+
+    def test_multiple_descriptive_markdown_links_are_all_kept(self):
+        self.assertEqual(
+            refs(
+                "Depends on [the prerequisite](https://github.com/kyverno/kyverno/pull/72) "
+                "and [the follow-up](https://github.com/kyverno/kyverno/pull/73)"
+            ),
+            {72, 73},
+        )
+
     def test_qualified_reference_from_another_repo_is_not_treated_as_bare(self):
         self.assertEqual(refs("Depends on other/repo#72"), set())
 
@@ -144,6 +162,8 @@ class ClausesAndNegation(unittest.TestCase):
         self.assertEqual(refs("Stacked on #4"), {4})
 
     def test_parent_pr_and_parent_is_syntax(self):
+        self.assertEqual(refs("Parent: #72"), {72})
+        self.assertEqual(refs("Parent PR: #72"), {72})
         self.assertEqual(refs("Parent PR #72"), {72})
         self.assertEqual(refs("Parent issue #72"), {72})
         self.assertEqual(refs("Parent is #72"), {72})
