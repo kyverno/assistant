@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Do not publish a kai formula that points to an image tag that is not pullable yet.
+# Do not publish a kai formula until the matching image has a valid signature.
 set -euo pipefail
 
 image="${1:?usage: wait-for-image.sh IMAGE}"
@@ -7,8 +7,10 @@ attempts="${WAIT_FOR_IMAGE_ATTEMPTS:-60}"
 interval="${WAIT_FOR_IMAGE_INTERVAL_SECONDS:-30}"
 
 for ((attempt = 1; attempt <= attempts; attempt++)); do
-  if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
-    echo "Image available: $image"
+  if cosign verify "$image" \
+    --certificate-identity-regexp '^https://github\.com/kyverno/assistant/\.github/workflows/container-image\.yml@refs/tags/' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1; then
+    echo "Signed image available: $image"
     exit 0
   fi
   if ((attempt < attempts)); then
@@ -17,5 +19,5 @@ for ((attempt = 1; attempt <= attempts; attempt++)); do
   fi
 done
 
-echo "Image $image did not become available after $attempts attempts" >&2
+echo "Image $image did not become verifiable after $attempts attempts" >&2
 exit 1
