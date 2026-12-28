@@ -122,9 +122,9 @@ jobs:
           digest="$(docker buildx imagetools inspect "${IMAGE}:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
-      # Signed by digest, so every tag that points at this image is covered. Verify with:
+      # Signed by digest, so every tag that points at this image is covered. For a release tag, verify with:
       #   cosign verify ghcr.io/<owner>/assistant:<tag> \
-      #     --certificate-identity-regexp '^https://github.com/<owner>/assistant/\.github/workflows/container-image\.yml@' \
+      #     --certificate-identity 'https://github.com/<owner>/assistant/.github/workflows/container-image.yml@refs/tags/<tag>' \
       #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
