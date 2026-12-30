@@ -3,8 +3,8 @@
 `kai` runs and manages the maintainer and contributor assistants. Homebrew also installs it as `kyverno-assistant`.
 
 > **Preview.** `kai` ships from the first release after v0.2.4. Until then, use the one-line install in the
-> [README](../README.md#get-started). Today, `kai run` runs the same launcher as that install. Later releases move the
-> launcher's work, and the day-to-day `openshell` commands in [`usage.md`](usage.md), into `kai` itself.
+> [README](../README.md#get-started). `kai run` now does the launcher's work in Go. `kai init`, `kai setup` and
+> `kai run --no-openshell` still use the launcher from the image for one release.
 
 ## Install
 
@@ -27,7 +27,7 @@ sha256sum --ignore-missing -c checksums.txt
 
 | Command | What it does |
 |---|---|
-| `kai` or `kai run [options]` | Starts the assistant. Every option goes to the launcher: `--profile`, `--image`, `--upgrade`, `--provider`, `--no-openshell` and the rest (`kai run --help`) |
+| `kai` or `kai run [options]` | Starts the assistant: checks Docker and OpenShell, registers tokens, creates or starts the sandbox, applies the network policy, and opens the chat. Options match the launcher: `--profile`, `--image`, `--upgrade`, `--provider`, `--reset`, `--push-to-fork`, `--slack` and the rest (`kai run --help`) |
 | `kai init [owner/repo ...]` | Writes your organisation pack by asking questions. Needs `gh` and `python3` for now |
 | `kai setup owner/repo` | Shows what a repository lacks and sets it up. Needs `gh` and `python3` for now |
 | `kai doctor [--verify-image] [-o json]` | Checks Docker, Docker Desktop's version and memory, OpenShell and its gateway, the image, `gh` and `python3`, and says how to fix what fails. `--verify-image` also checks the image's signature with `cosign` |
@@ -40,8 +40,8 @@ Each `kai` release runs the image from the same release: `kai` v0.3.0 runs `ghcr
 another image, pass `--image` or set `ASSISTANT_IMAGE`. Both come out of one release tag, so they stay in step. If you
 pin an image from another minor version, `kai version` and `kai doctor` tell you which one to update.
 
-`kai run` copies the launcher out of the image once per image and keeps it in your cache folder (`~/Library/Caches/kai`
-on macOS, `~/.cache/kai` on Linux), so later runs start without copying it again.
+`kai run` embeds the policy, provider profiles and restore script, and checks they stay in step with the image through
+the version label. Optional defaults live in `~/.config/kai/config.yaml` (`profile`, `image`, `dashboard_port`, `runtime`).
 
 ## Build it from a clone
 

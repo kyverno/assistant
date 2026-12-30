@@ -1,0 +1,30 @@
+# Model provider key for the assistant, held by OpenShell. The sandbox only sees a placeholder in
+# OPENAI_API_KEY; the proxy swaps in the real key on requests to api.openai.com, and only from Hermes' Python.
+id: assistant-openai
+display_name: OpenAI (assistant)
+description: OpenAI API key for the assistant's model, injected by the proxy only
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: OpenAI API key
+    env_vars: [OPENAI_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: api.openai.com
+    port: 443
+    # Chat and model lists only. The proxy adds the real key to anything this endpoint admits, so file uploads,
+    # batch and fine-tuning jobs (which cost money) are left out. A new path is added here on purpose.
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: { method: POST, path: "/v1/chat/completions" }
+      - allow: { method: POST, path: "/v1/responses" }
+      - allow: { method: GET, path: "/v1/models" }
+      - allow: { method: GET, path: "/v1/models/**" }
+binaries:
+  - /opt/hermes-home/.hermes/tools/python-*/bin/python*

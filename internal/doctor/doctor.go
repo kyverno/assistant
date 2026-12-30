@@ -79,7 +79,7 @@ func Run(ctx context.Context, r sys.Runner, o Options) []Result {
 	}
 	if dockerOK {
 		platform, _ := r.Output(ctx, "docker", "version", "--format", "{{.Server.Platform.Name}}")
-		if mm, ok := desktopVersion(platform); ok {
+		if mm, ok := DesktopVersion(platform); ok {
 			if mm[0] < MinDockerDesktop[0] || (mm[0] == MinDockerDesktop[0] && mm[1] < MinDockerDesktop[1]) {
 				add("docker desktop", Fail, fmt.Sprintf("%d.%d has no Landlock", mm[0], mm[1]),
 					fmt.Sprintf("update Docker Desktop to %d.%d or newer", MinDockerDesktop[0], MinDockerDesktop[1]))
@@ -179,7 +179,8 @@ func verify(ctx context.Context, r sys.Runner, ref string) Result {
 
 var desktopRE = regexp.MustCompile(`Docker Desktop ([0-9]+)\.([0-9]+)`)
 
-func desktopVersion(platform string) ([2]int, bool) {
+// DesktopVersion parses a Docker Desktop version from `docker version --format '{{.Server.Platform.Name}}'`.
+func DesktopVersion(platform string) ([2]int, bool) {
 	m := desktopRE.FindStringSubmatch(platform)
 	if m == nil {
 		return [2]int{}, false
