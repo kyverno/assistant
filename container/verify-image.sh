@@ -81,7 +81,11 @@ HERMES_HOME=$HERMES_HOME/profiles/maintainer "$PY" -I - <<'PYEOF'
 import importlib.util, sys
 sys.path.insert(0, "/opt/hermes"); import hermes_bootstrap
 sys.path.insert(0, "/opt/kyverno/engine")
-from repo_engine import pack
+from repo_engine.cross_ref import extract_cross_references
+from repo_engine import fetch, pack, sequencer
+assert extract_cross_references("Depends on #9") == {9}
+assert fetch.extract_cross_references is extract_cross_references
+assert sequencer.extract_cross_references is extract_cross_references
 rules = pack.load()
 assert rules.source == str(pack.IMAGE_PACK), "the pack was not read from the image copy: %s" % rules.source
 assert rules.generated and rules.gates, "the pack loaded empty"
