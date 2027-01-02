@@ -160,14 +160,63 @@ ensure_image() {
   pass "image $IMAGE"
 }
 
+ask_repo() {
+  [ -z "$REPO" ] && read -r -p "  ${REPO_ASK:-Repo to manage (owner/repo): }" REPO
+  [ -n "$REPO" ] || { fail "no repository: type owner/repo, or set ASSISTANT_REPO"; exit 1; }
+  valid_repo "$REPO" || { fail "'$REPO' is not an owner/repo name (letters, digits, dots, dashes, underscores)"; exit 1; }
+}
+
+# An explicit app sign-in must never fall back to gh, including an existing provider or push token.
+app_profile() {
+  [ "${KIND:-maintainer}" = maintainer ] || { fail "--github-app cannot be used with --profile contributor"; exit 2; }
+  [ "${PUSH:-0}" = 0 ] || { fail "--github-app cannot be combined with --push-to-fork"; exit 2; }
+  command -v python3 >/dev/null || { fail "--github-app needs python3"; exit 1; }
+  KIND=maintainer
+}
+
+# Serialize sign-in and installation for the same runtime and sandbox, including --reset.
+# Lock a stable file because the refresh cache is atomically replaced. Python's flock
+# works on macOS too. The launcher owns fd 9, so the lock survives Python's exit.
+lock_github_app() {
+  [ -n "$APP_CLIENT_ID" ] || return 0
+  local dir="${XDG_CONFIG_HOME:-$HOME/.config}/assistant/github-app" key
+  if ! key=$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$1:$INSTANCE") ||
+     ! ( umask 077; mkdir -p "$dir" && touch "$dir/$key.lock" ) ||
+     ! exec 9>>"$dir/$key.lock" ||
+     ! python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'; then
+    fail "could not lock GitHub App sign-in for '$INSTANCE'"
+    exit 1
+  fi
+}
+
+unlock_github_app() {
+  [ -z "$APP_CLIENT_ID" ] || exec 9>&-
+}
+
+acquire_github_app() {
+  local repo_id
+  repo_from_instance
+  ask_repo
+  info "Signing in with the GitHub App for $REPO..."
+  # Keep the access token in a pipe, out of argv and the terminal. Only the helper handles refresh tokens.
+  unset PAT
+  if ! read -r repo_id LOGIN APP_EXPIRES_AT PAT < <(python3 -I "$HERE/github_app.py" "$APP_CLIENT_ID" "$REPO" "$1" "$INSTANCE" "$RESET") \
+     || [ -z "$repo_id" ] || [ -z "$LOGIN" ] || [[ ! "$APP_EXPIRES_AT" =~ ^[0-9]+$ ]] || [ -z "$PAT" ]; then
+    fail "GitHub App sign-in failed"
+    exit 1
+  fi
+  # Different apps can grant different permissions to the same user on the same repo.
+  # shellcheck disable=SC2034  # used by both launchers
+  APP_CREDENTIAL_ID="${APP_CLIENT_ID}_$repo_id-$LOGIN"
+  pass "GitHub App verified for $REPO as $LOGIN"
+}
+
 # Ask which repo to manage and get a GitHub token, by a gh sign-in or a pasted token; check it against the repo.
 # Sets PAT, REPO and (when it can be read from the token) LOGIN. The caller says what happens to the token by defining
 # token_note_gh (printed under the gh option) and token_note_paste (printed before the paste prompt), and picks the
 # default option in TOKEN_DEFAULT (1 = gh, 2 = paste).
 acquire_github_token() {
-  [ -z "$REPO" ] && read -r -p "  ${REPO_ASK:-Repo to manage (owner/repo): }" REPO
-  [ -n "$REPO" ] || { fail "no repository: type owner/repo, or set ASSISTANT_REPO"; exit 1; }
-  valid_repo "$REPO" || { fail "'$REPO' is not an owner/repo name (letters, digits, dots, dashes, underscores)"; exit 1; }
+  ask_repo
   PAT=""
   local method="paste" choice="" code
   if command -v gh >/dev/null 2>&1; then

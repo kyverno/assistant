@@ -29,7 +29,8 @@ because the sandbox has no open internet and the chat screen hides first-use pro
 
 | Secret | Where it lives | What the sandbox sees |
 |---|---|---|
-| GitHub token (fine-grained PAT, or the `gh` sign-in's token) | OpenShell, asked once by the launcher | A placeholder in `REPO_GITHUB_TOKEN`. The proxy swaps in the real value on requests to `api.github.com` (reads) and the GitHub MCP server, and only from Hermes' Python. |
+| GitHub access token (fine-grained PAT, `gh` or [GitHub App](setup.md#github-app-sign-in)) | OpenShell | A placeholder in `REPO_GITHUB_TOKEN`. The proxy swaps in the real value on requests to `api.github.com` (reads) and the GitHub MCP server, and only from Hermes' Python. |
+| GitHub App refresh token | A private file on your laptop, rotated by the launcher | Nothing |
 | Model API key (`--provider anthropic\|openai\|nvidia`) | OpenShell, asked once | A placeholder. Hermes accepts it for these providers. OpenRouter is not supported this way: Hermes requires an `sk-or-` prefix. |
 | GitHub Copilot sign-in | Created by Hermes' own device-code login inside the sandbox | The real token, in the profile's `.env`. It only grants Copilot model access. |
 
@@ -74,7 +75,7 @@ Verified means it was run in a real sandbox, on the image as built from this che
 | Slack | Digest only (`--slack`) | Posting the weekday review digest. The proxy cannot pin the target, so the agent could post any message to anyone the bot can reach: give the app only `chat:write` and `im:write`. Slack chat and reading channels are not available: the Slack MCP server runs under Docker, which a sandbox does not have |
 | Linux (amd64) | Verified on a runner | On a GitHub runner (Ubuntu 24.04, kernel 6.17, Docker Engine 28): an amd64 image was built there and the whole stack ran, with the placeholder token, the proxy refusing a merge, read-only hooks and the dashboard answering. Not a real laptop, and not by the publish workflow; arm64 Linux is untried |
 | Dashboard | Verified | Runs in the sandbox; the launcher forwards `127.0.0.1:9219`. A sample item written through the agent's own `update_dashboard` function was served by it, with the Maintainer tab's script and styles loading |
-| Scheduled jobs (cron, the Slack digest) | Review digest only, with `--slack` | `kyverno-digest` runs `hermes -p maintainer cron run review-digest` once per weekday in your time zone. It catches up within two hours of the scheduled time on the same day. Check `/tmp/kyverno-digest.log` inside the sandbox for the outcome. The memory jobs stay paused |
+| Scheduled jobs (cron, the Slack digest) | Review digest only, with `--slack` | `kyverno-digest` runs `hermes -p maintainer cron run review-digest` once per weekday in your time zone. It catches up within two hours of the scheduled time on the same day. With [GitHub App sign-in](setup.md#github-app-sign-in), the digest warns in Slack and waits for a refresh if 30 minutes or less remain. Check `/tmp/kyverno-digest.log` inside the sandbox for the outcome. The memory jobs stay paused |
 | `AGENTS.md` cache seeding | Not done | `repo-context` falls back to searching GitHub |
 | Keeping state when the image is upgraded | Verified | `--upgrade`: see below |
 

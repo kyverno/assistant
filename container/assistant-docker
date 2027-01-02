@@ -25,6 +25,7 @@
 #   --yes             do not ask for confirmation when the container is created
 #   --no-attach       set everything up but do not open the chat
 #   --reset           forget the stored GitHub token and ask for it again
+#   --github-app CLIENT_ID  sign in for the app's selected public repositories (maintainer, needs python3)
 #
 # The dashboard works as with OpenShell: http://127.0.0.1:9219/maintainer?profile=maintainer (ASSISTANT_DASHBOARD_PORT changes
 # the port). It listens on 127.0.0.1 in the container; a small relay passes it to a port Docker publishes on 127.0.0.1
@@ -45,6 +46,7 @@ RELAY_PORT=38219                              # inside the container; Docker pub
 _cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
 SECRETS_FILE="${ASSISTANT_SECRETS_FILE:-$_cfg/assistant/secrets.env}"
 BUILD=0
+APP_CLIENT_ID=""
 RESET=0
 UPGRADE=0
 NO_ATTACH=0
@@ -56,6 +58,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --no-openshell) shift ;;
     --profile) KIND="${2:-}"; shift 2 ;;
+    --github-app)
+      [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "--github-app needs a client ID" >&2; exit 2; }
+      APP_CLIENT_ID="$2"; shift 2 ;;
     --build) BUILD=1; shift ;;
     --org) ORG_PACK="${2:-}"; shift 2 ;;
     --image) IMAGE="${2:-}"; shift 2 ;;
@@ -70,14 +75,19 @@ while [ $# -gt 0 ]; do
       echo "$1 needs OpenShell: its proxy keeps the push token out of the sandbox and limits which repositories a push can reach." >&2
       echo "Without OpenShell the assistant hands you patches instead (see the workspace skill)." >&2
       exit 2 ;;
-    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
 
 # shellcheck source=container/lib.sh
 . "$HERE/lib.sh"
-choose_profile "$(docker ps -a --format '{{.Names}}' 2>/dev/null)" assistant-maint-docker assistant-contrib-docker
+if [ -n "$APP_CLIENT_ID" ]; then
+  app_profile
+  NAME_M=assistant-app-docker
+else
+  choose_profile "$(docker ps -a --format '{{.Names}}' 2>/dev/null)" assistant-maint-docker assistant-contrib-docker
+fi
 select_profile "$KIND"
 NAME="${NAME:-$DEFAULT_NAME}"
 
@@ -110,8 +120,15 @@ container_running() { [ "$(docker container inspect -f '{{.State.Running}}' "$NA
 # A network of its own, so that no other container can reach the dashboard relay on the container's address.
 ensure_network() { docker network inspect "$NAME-net" >/dev/null 2>&1 || docker network create "$NAME-net" >/dev/null; }
 
-# The secrets file holds both profiles' GitHub tokens; a container gets only its own, as REPO_GITHUB_TOKEN.
+# App sessions get only the verified token and the model keys, even with a custom secrets file.
 profile_secrets() {
+  if [ -n "$APP_CLIENT_ID" ]; then
+    printf 'REPO_GITHUB_TOKEN=%s\n' "$PAT"
+    if [ -f "$SECRETS_FILE" ]; then
+      awk '/^(ANTHROPIC|OPENAI|NVIDIA)_API_KEY=/' "$SECRETS_FILE"
+    fi
+    return
+  fi
   awk -F= -v k="$TOKEN_KEY" '$1==k { sub(/^[^=]*/, "REPO_GITHUB_TOKEN"); print; next }
                              $1=="REPO_GITHUB_TOKEN" || $1=="CONTRIBUTOR_REPO_GITHUB_TOKEN" { next } { print }' "$SECRETS_FILE"
 }
@@ -158,11 +175,29 @@ instance_exec() { docker exec "$NAME" "$@"; }
 ensure_image
 
 step "3. Keys"
+lock_github_app docker
 info "secrets file: $SECRETS_FILE"
-[ "$RESET" = 1 ] && secrets_unset "$TOKEN_KEY"
+APP_BINDING=""
+if container_exists; then
+  APP_BINDING=$(docker container inspect -f '{{index .Config.Labels "kyverno.github-app"}}' "$NAME") \
+    || { fail "could not check the container's GitHub credentials"; exit 1; }
+  if [ -z "$APP_CLIENT_ID" ] && [ -n "$APP_BINDING" ]; then
+    fail "container '$NAME' uses a GitHub App. Start it with --github-app CLIENT_ID."
+    exit 1
+  fi
+fi
+[ "$RESET" = 1 ] && [ -z "$APP_CLIENT_ID" ] && secrets_unset "$TOKEN_KEY"
 REPO="${ASSISTANT_REPO:-}"
 LOGIN="${!LOGIN_VAR:-}"
-if [ -n "$(secrets_get "$TOKEN_KEY")" ]; then
+APP_LABEL=()
+if [ -n "$APP_CLIENT_ID" ]; then
+  acquire_github_app docker
+  APP_LABEL=(--label "kyverno.github-app=$APP_CREDENTIAL_ID")
+  if container_exists && [ "$APP_BINDING" != "$APP_CREDENTIAL_ID" ]; then
+    fail "container '$NAME' uses different GitHub credentials. Use --name for a separate container."
+    exit 1
+  fi
+elif [ -n "$(secrets_get "$TOKEN_KEY")" ]; then
   pass "GitHub token already in the secrets file (use --reset to replace it)"
 else
   token_note_gh() {
@@ -239,19 +274,21 @@ else
     --tmpfs /run/kyverno-secrets:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=1000,gid=1000 \
     --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=1777 \
     -v "$NAME-workspace:/sandbox" \
-    --label "kyverno.allow-terminal=$ALLOW_TERMINAL" \
+    --label "kyverno.allow-terminal=$ALLOW_TERMINAL" "${APP_LABEL[@]+"${APP_LABEL[@]}"}" \
     "${ENV_ARGS[@]}" "$IMAGE" kyverno-main "$KIND" >/dev/null \
     || { fail "could not create the container"; exit 1; }
 fi
 for _ in $(seq 1 30); do container_running && break; sleep 1; done
 container_running || { fail "container '$NAME' is not running — see: docker logs $NAME"; exit 1; }
 KEYS="$(inject_secrets)" || { fail "could not copy the keys into the container"; exit 1; }
+unset PAT
 pass "container '$NAME' is running; keys copied in memory only"
 # A dashboard that was already running has the old keys; its supervisor loop starts it again within seconds.
 if [ "$ALREADY_RUNNING" = 1 ] && [ "$KEYS" = changed ]; then
   docker exec "$NAME" pkill -f 'dashboard --isolated' >/dev/null 2>&1
   info "keys changed: restarting the dashboard"
 fi
+unlock_github_app
 
 if [ -n "$BACKUP_DIR" ]; then
   info "restoring your state..."

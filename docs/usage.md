@@ -101,6 +101,11 @@ a channel ID) and a time. It then posts the review order every weekday at that t
 It needs Docker and your computer running; a missed run catches up once, within about two hours. The app has to be added to
 a workspace you can add apps to. `assistant --slack` again changes the time or place; `assistant --no-slack` removes it. Not available with `--no-openshell`.
 
+With [GitHub App sign-in](setup.md#github-app-sign-in), enable the digest with
+`assistant --github-app CLIENT_ID --slack`. The token normally lasts eight hours and only refreshes on launch.
+If 30 minutes or less remain when the digest is due, Slack gets a reminder instead. Rerun the same launch
+command with `--no-attach` in place of `--slack` within the two-hour catch-up window to get that day's digest.
+
 **Slack chat** (mentioning the assistant, reading channels) and the two memory jobs are not available in the sandbox. They
 work in the [host install](host-install.md).
 

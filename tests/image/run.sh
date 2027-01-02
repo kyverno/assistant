@@ -27,6 +27,7 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 docker run --rm "$IMAGE" tar -C /opt/kyverno -c launcher | tar -x -C "$TMP"
 check "the launcher is called assistant" test -x "$TMP/launcher/assistant"
 check "the Docker launcher is called assistant-docker" test -x "$TMP/launcher/assistant-docker"
+check "the launcher carries the GitHub App sign-in helper" test -f "$TMP/launcher/github_app.py"
 check "no launcher is left under the old name" bash -c "! test -e '$TMP/launcher/kyverno' && ! test -e '$TMP/launcher/kyverno-docker'"
 check "the launcher carries the CI adoption script and its templates" bash -c "test -x '$TMP/launcher/adopt-ci.sh' && test -f '$TMP/launcher/adopt-ci-templates/pr-management.json' && test -f '$TMP/launcher/adopt-ci-templates/workflows/pr-management.yaml'"
 check "setup is found after an option that takes a value" bash -c "'$TMP/launcher/assistant' --image some-image setup nope 2>&1 | grep -q 'owner/repo'"
@@ -90,6 +91,22 @@ tick '2026-12-28 04:40' 1  # too late
 ) 7<> "$profile/.kyverno-digest-date"
 tick '2026-12-29 03:39' 2  # woke up an hour late
 ! grep -q 'gateway run' /tmp/calls
+
+# The 30-minute job must fit before expiry. Notify once, then pick up a host refresh
+# during catch-up without restarting the scheduler or sending a second digest.
+expiry() {
+  sed -i '/^GITHUB_APP_EXPIRES_AT=/d' "$profile/.env"
+  echo "GITHUB_APP_EXPIRES_AT=$(command date -d "$1 UTC" +%s)" >> "$profile/.env"
+}
+expiry '2026-12-30 03:09'
+tick '2026-12-30 02:39' 2
+tick '2026-12-30 02:42' 2
+test "$(grep -c -- 'send --to slack .*--no-attach' /tmp/calls)" = 1
+expiry '2026-12-30 10:42'
+tick '2026-12-30 02:43' 3
+tick '2026-12-30 02:44' 3
+tick '2026-12-31 02:39' 3  # expired overnight
+test "$(grep -c -- 'send --to slack .*--no-attach' /tmp/calls)" = 2
 EOF
 
 echo "== the organisation pack"

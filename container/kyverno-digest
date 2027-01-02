@@ -49,10 +49,20 @@ configure_digest() {
 until configure_digest; do sleep 10 9>&-; done
 
 run_digest() {
+  local last="" expires
   # Lock the date file across scheduler restarts. Record the attempt before
   # posting so a crash after Slack accepts the message cannot cause a duplicate.
   flock -n 8 || return
   if read -r last <&8 && [ "$last" = "$today" ]; then return; fi
+  # Read this on every tick so a host-side refresh can still rescue today's digest.
+  expires="$(env_get GITHUB_APP_EXPIRES_AT)"
+  if [ -n "$expires" ] && { [[ ! "$expires" =~ ^[0-9]{1,12}$ ]] || (( 10#$expires <= now + HERMES_CRON_TIMEOUT )); }; then
+    [ "$last" = "warned $today" ] && return
+    echo "warned $today" > "$LAST_RUN" || return
+    hermes -p "$PROFILE" send --to slack --quiet \
+      "Review digest paused. GitHub App access has expired or expires within 30 minutes. Rerun your launch command with --no-attach within two hours of the scheduled time to get today's digest."
+    return
+  fi
   echo "$today" > "$LAST_RUN" || return
   echo "Starting scheduled $JOB at $today $hour:$minute ($TZ_NAME)"
   hermes -p "$PROFILE" cron run "$JOB"
@@ -61,7 +71,7 @@ run_digest() {
 # Catch up for two hours on the same weekday. Treat 08 and 09 as decimal.
 scheduled=$((10#${TIME%:*} * 60 + 10#${TIME#*:}))
 while true; do
-  if read -r today weekday hour minute < <(TZ="$TZ_NAME" date '+%F %u %H %M'); then
+  if read -r today weekday hour minute now < <(TZ="$TZ_NAME" date '+%F %u %H %M %s'); then
     late=$((10#$hour * 60 + 10#$minute - scheduled))
     if (( weekday <= 5 && late >= 0 && late < 120 )); then
       # The worker keeps its own lock, letting --restart replace the scheduler.

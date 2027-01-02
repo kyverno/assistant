@@ -25,6 +25,7 @@
 #                  Your cloned repositories and their unpushed work always come along.
 #   --no-attach    set everything up but do not open the chat
 #   --reset        forget the stored GitHub token and ask for it again
+#   --github-app CLIENT_ID  sign in for the app's selected public repositories (maintainer, needs python3)
 #   --push-to-fork let the assistant push branches to your own fork of ASSISTANT_REPO (set ASSISTANT_PUSH_REPOS
 #                  for others) and, as a maintainer, to the repository you manage, and nowhere else. Never force, never
 #                  to main. A second credential, kept in OpenShell, asked once.
@@ -48,11 +49,14 @@ DASH_PORT="${ASSISTANT_DASHBOARD_PORT:-9219}"   # not 9119, which a Hermes dashb
 SUB=""; SUB_AT=0; prev=""; i=0
 for a in "$@"; do
   i=$((i + 1))
-  case "$prev" in --image|--profile|--name|--provider|--org) prev=""; continue ;; esac
+  case "$prev" in --image|--profile|--name|--provider|--org|--github-app) prev=""; continue ;; esac
   case "$a" in init|setup) SUB="$a"; SUB_AT=$i; break ;; esac
   prev="$a"
 done
 if [ -n "$SUB" ]; then
+  for a in "$@"; do
+    if [ "$a" = --github-app ]; then echo "--github-app is for running the assistant. $SUB uses gh." >&2; exit 2; fi
+  done
   shift "$SUB_AT"
   command -v python3 >/dev/null 2>&1 || { echo "assistant $SUB needs python3" >&2; exit 1; }
   if [ "$SUB" = init ]; then exec python3 "$HERE/assistant-init" "$@"; fi
@@ -63,6 +67,7 @@ for a in "$@"; do
 done
 
 BUILD=0
+APP_CLIENT_ID=""
 RESET=0
 UPGRADE=0
 NO_ATTACH=0
@@ -79,6 +84,9 @@ while [ $# -gt 0 ]; do
     --org) ORG_PACK="${2:-}"; shift 2 ;;
     --image) IMAGE="${2:-}"; shift 2 ;;
     --profile) KIND="${2:-}"; shift 2 ;;
+    --github-app)
+      [[ "${2:-}" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] || { echo "--github-app needs a client ID" >&2; exit 2; }
+      APP_CLIENT_ID="$2"; shift 2 ;;
     --name) SANDBOX="${2:-}"; shift 2 ;;
     --provider) WANT_PROVIDERS+=("${2:-}"); shift 2 ;;
     --upgrade) UPGRADE=1; shift ;;
@@ -89,7 +97,7 @@ while [ $# -gt 0 ]; do
     --no-push) NO_PUSH=1; shift ;;
     --slack) SLACK=1; shift ;;
     --no-slack) NO_SLACK=1; shift ;;
-    -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -97,7 +105,12 @@ done
 # shellcheck source=container/lib.sh
 . "$HERE/lib.sh"
 
-choose_profile "$(openshell sandbox list 2>/dev/null | awk 'NR>1{print $1}')" assistant-maint assistant-contrib
+if [ -n "$APP_CLIENT_ID" ]; then
+  app_profile
+  NAME_M=assistant-app
+else
+  choose_profile "$(openshell sandbox list 2>/dev/null | awk 'NR>1{print $1}')" assistant-maint assistant-contrib
+fi
 select_profile "$KIND"
 if [ "$KIND" != maintainer ] && [ "$SLACK$NO_SLACK" != 00 ]; then
   echo "--slack and --no-slack are for the maintainer profile (the digest reviews the PR queue of a repository you maintain)" >&2
@@ -237,9 +250,21 @@ instance_exists() { sandbox_listed; }
 ensure_image
 
 step "3. GitHub token"
+lock_github_app openshell
+ATTACHED_GITHUB=""
+if sandbox_listed; then
+  # Match by provider type so a renamed provider or a second push credential is also detected.
+  ATTACHED_GITHUB=$(openshell sandbox provider list "$SANDBOX" | awk '
+    $2=="assistant-repo-github" || $2=="assistant-contributor-github" || $2=="assistant-git-push" {print $1}
+  ') || { fail "could not check the sandbox's GitHub providers"; exit 1; }
+  if [ -z "$APP_CLIENT_ID" ] && grep -q '^app-' <<<"$ATTACHED_GITHUB"; then
+    fail "sandbox '$SANDBOX' uses a GitHub App. Start it with --github-app CLIENT_ID."
+    exit 1
+  fi
+fi
 sync_profile "$HERE/providers/$PROVIDER_FILE" "$PROVIDER" \
   || { fail "could not register the provider profile (container/providers/$PROVIDER_FILE)"; exit 1; }
-if [ "$RESET" = 1 ]; then
+if [ "$RESET" = 1 ] && [ -z "$APP_CLIENT_ID" ]; then
   if sandbox_listed; then
     fail "the sandbox '$SANDBOX' still uses the stored token — remove it first: openshell sandbox delete $SANDBOX"
     exit 1
@@ -248,7 +273,25 @@ if [ "$RESET" = 1 ]; then
 fi
 REPO="${ASSISTANT_REPO:-}"
 LOGIN="${!LOGIN_VAR:-}"
-if openshell provider get "$PROVIDER" >/dev/null 2>&1; then
+if [ -n "$APP_CLIENT_ID" ]; then
+  acquire_github_app openshell
+  # Reuse the maintainer policy, but never rotate another sandbox's provider.
+  PROFILE_ID="$PROVIDER"
+  PROVIDER="app-${APP_CREDENTIAL_ID}_$SANDBOX"
+  if sandbox_listed && [ "$ATTACHED_GITHUB" != "$PROVIDER" ]; then
+    fail "sandbox '$SANDBOX' has a different GitHub provider. Use --name for a separate sandbox."
+    exit 1
+  fi
+  if openshell provider get "$PROVIDER" >/dev/null 2>&1; then
+    provider_args=(update "$PROVIDER")
+    if sandbox_listed && ! sandbox_stopped; then provider_args+=(--wait); fi
+  else
+    provider_args=(create --name "$PROVIDER" --type "$PROFILE_ID")
+  fi
+  REPO_GITHUB_TOKEN="$PAT" openshell provider "${provider_args[@]}" --credential REPO_GITHUB_TOKEN >/dev/null 2>&1 \
+    || { fail "could not store the GitHub App token in OpenShell"; exit 1; }
+  unset PAT
+elif openshell provider get "$PROVIDER" >/dev/null 2>&1; then
   pass "GitHub token already stored in OpenShell (use --reset to replace it)"
 else
   token_note_gh() {
@@ -274,7 +317,7 @@ fi
 
 # Pushing to your own fork, if you asked for it. Off by default: the assistant otherwise only reads GitHub.
 PUSH_PROVIDER=assistant-git-push
-if [ "$NO_PUSH" = 1 ]; then
+if [ "$NO_PUSH" = 1 ] && [ -z "$APP_CLIENT_ID" ]; then
   sandbox_listed && openshell sandbox provider detach "$SANDBOX" "$PUSH_PROVIDER" >/dev/null 2>&1
   openshell provider delete "$PUSH_PROVIDER" >/dev/null 2>&1
   openshell profile delete "$PUSH_PROVIDER" >/dev/null 2>&1
@@ -406,8 +449,9 @@ else
   for P in anthropic openai nvidia; do
     openshell provider get "assistant-$P" >/dev/null 2>&1 && PROVIDER_ARGS+=(--provider "assistant-$P")
   done
+  # The background process must not keep the launcher's GitHub App lock alive.
   openshell sandbox create --name "$SANDBOX" --from "$IMAGE" "${PROVIDER_ARGS[@]}" \
-    --policy "$HERE/policy.yaml" --no-auto-providers -- kyverno-main "$KIND" >"$LOG" 2>&1 &
+    --policy "$HERE/policy.yaml" --no-auto-providers -- kyverno-main "$KIND" 9>&- >"$LOG" 2>&1 &
 fi
 READY=0
 for _ in $(seq 1 150); do
@@ -437,19 +481,30 @@ ready_row Sandbox "$SANDBOX ($KIND)"
 # The Slack digest, if it is on: attach the token to a sandbox that was made without it, store where and when (kept
 # across --upgrade), and make sure the scheduler is running with the token.
 if [ "$KIND" = maintainer ] && openshell provider get "$SLACK_PROVIDER" >/dev/null 2>&1; then
+  if [ -n "$APP_CLIENT_ID" ]; then
+    # The scheduler needs only the deadline. Refresh credentials stay on the host.
+    sandbox_env_set "GITHUB_APP_EXPIRES_AT=$APP_EXPIRES_AT" \
+      || { fail "could not update the GitHub App expiry for the Slack digest"; exit 1; }
+  fi
   openshell sandbox provider list "$SANDBOX" 2>/dev/null | awk -v p="$SLACK_PROVIDER" '$1==p{f=1} END{exit !f}' \
-    || openshell sandbox provider attach "$SANDBOX" "$SLACK_PROVIDER" >/dev/null 2>&1
+    || openshell sandbox provider attach "$SANDBOX" "$SLACK_PROVIDER" --wait >/dev/null 2>&1 \
+    || { fail "could not attach the Slack provider for the digest"; exit 1; }
   if [ "$DIGEST" = 1 ]; then
     sandbox_env_set "SLACK_HOME_CHANNEL=$SLACK_CHANNEL" "SLACK_DIGEST_TIME=$SLACK_TIME" "SLACK_DIGEST_TZ=$SLACK_TZ" \
       && pass "digest on weekdays at $SLACK_TIME ($SLACK_TZ), to $SLACK_CHANNEL"
   fi
   DIGEST_AT="$(instance_exec sh -c "sed -n 's/^SLACK_DIGEST_TIME=//p' /opt/hermes-home/.hermes/profiles/$HERMES_PROFILE/.env" 2>/dev/null)"
   DIGEST_TZ="$(instance_exec sh -c "sed -n 's/^SLACK_DIGEST_TZ=//p' /opt/hermes-home/.hermes/profiles/$HERMES_PROFILE/.env" 2>/dev/null)"
-  [ -n "$DIGEST_AT" ] && ready_row Digest "weekdays $DIGEST_AT ($DIGEST_TZ), in Slack"
+  if [ -n "$DIGEST_AT" ]; then
+    ready_row Digest "weekdays $DIGEST_AT ($DIGEST_TZ), in Slack"
+    [ -z "$APP_CLIENT_ID" ] || warn "GitHub App access does not refresh in the background. Relaunch with --no-attach before the digest."
+  fi
   if [ "$DIGEST" = 1 ] || ! instance_exec pgrep -x -F /tmp/kyverno-digest.pid kyverno-digest >/dev/null 2>&1; then
     instance_exec sh -c 'setsid nohup kyverno-digest --restart >> /tmp/kyverno-digest.log 2>&1 < /dev/null &' >/dev/null 2>&1
   fi
 fi
+
+unlock_github_app
 
 # The dashboard runs inside the maintainer sandbox (started by its main process); forward a port on this laptop to it.
 if [ "$KIND" = maintainer ]; then

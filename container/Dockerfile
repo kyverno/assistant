@@ -213,7 +213,7 @@ COPY --chmod=755 container/toolchains /usr/local/lib/kyverno/toolchains
 # user's machine, not in the sandbox: `docker run --rm IMAGE tar -C /opt/kyverno -c launcher | tar -x` copies it out.
 # The same release then carries the launcher and the image it starts, so the two cannot drift apart.
 COPY --chmod=755 container/assistant container/assistant-docker container/assistant-init container/restore-state.sh /opt/kyverno/launcher/
-COPY container/lib.sh container/policy.yaml /opt/kyverno/launcher/
+COPY container/lib.sh container/github_app.py container/policy.yaml /opt/kyverno/launcher/
 COPY --chmod=755 scripts/adopt-ci.sh /opt/kyverno/launcher/adopt-ci.sh
 COPY adopt-ci-templates /opt/kyverno/launcher/adopt-ci-templates
 COPY container/providers /opt/kyverno/launcher/providers

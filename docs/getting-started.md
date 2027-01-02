@@ -67,8 +67,10 @@ There are two sign-ins, both in your browser, and they do different jobs.
   repository you can reach, private ones included. The assistant still cannot merge.
 - **Paste a fine-grained token**, scoped to the one repository. It is hidden as you type. This is the tighter option;
   [Tokens](#tokens) lists the permissions.
+- **Maintainers with a [GitHub App](setup.md#github-app-sign-in)** can skip the menu with
+  `assistant --github-app CLIENT_ID`. Check the list of selected public repositories when you sign in.
 
-Either way the token is stored in OpenShell on your machine. The sandbox only ever holds a placeholder, and OpenShell's
+OpenShell stores the access token on your machine. The sandbox only ever holds a placeholder, and OpenShell's
 proxy swaps the real token in on the way out to GitHub.
 
 **2. GitHub Copilot, so the assistant has a model to think with (step 5).** It is the standard device-code login:
@@ -179,6 +181,7 @@ sandbox only holds a placeholder.
 |---|---|---|
 | **1. `gh` sign-in** (default) | Uses the GitHub CLI's login, or opens the browser sign-in if you are not signed in | Easiest. The token can act on every repository you can, and `gh` asks for `repo`, `read:org` and `gist`. The assistant still cannot merge |
 | **2. A pasted token** | A fine-grained personal access token, hidden as you type | When you want it limited to one repository |
+| **`--github-app CLIENT_ID`** | [Device sign-in](setup.md#github-app-sign-in) that skips the menu and uses a separate sandbox | Manage issues and PRs on the app's selected public repositories without creating a token by hand. Relaunch to refresh access before scheduled work |
 
 **Maintainer token** (fine-grained, scoped to the repo): Contents Read; Pull requests Read & Write; Issues Read &
 Write; Checks Read; Code scanning alerts Read; Dependabot alerts Read; Secret scanning alerts Read; Organization
