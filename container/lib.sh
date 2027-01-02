@@ -174,6 +174,25 @@ app_profile() {
   KIND=maintainer
 }
 
+# Serialize sign-in and installation for the same runtime and sandbox, including --reset.
+# Lock a stable file because the refresh cache is atomically replaced. Python's flock
+# works on macOS too. The launcher owns fd 9, so the lock survives Python's exit.
+lock_github_app() {
+  [ -n "$APP_CLIENT_ID" ] || return 0
+  local dir="${XDG_CONFIG_HOME:-$HOME/.config}/assistant/github-app" key
+  if ! key=$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest())' "$1:$INSTANCE") ||
+     ! ( umask 077; mkdir -p "$dir" && touch "$dir/$key.lock" ) ||
+     ! exec 9>>"$dir/$key.lock" ||
+     ! python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'; then
+    fail "could not lock GitHub App sign-in for '$INSTANCE'"
+    exit 1
+  fi
+}
+
+unlock_github_app() {
+  [ -z "$APP_CLIENT_ID" ] || exec 9>&-
+}
+
 acquire_github_app() {
   local repo_id
   repo_from_instance

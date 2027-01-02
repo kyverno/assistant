@@ -250,6 +250,7 @@ instance_exists() { sandbox_listed; }
 ensure_image
 
 step "3. GitHub token"
+lock_github_app openshell
 ATTACHED_GITHUB=""
 if sandbox_listed; then
   # Match by provider type so a renamed provider or a second push credential is also detected.
@@ -448,8 +449,9 @@ else
   for P in anthropic openai nvidia; do
     openshell provider get "assistant-$P" >/dev/null 2>&1 && PROVIDER_ARGS+=(--provider "assistant-$P")
   done
+  # The background process must not keep the launcher's GitHub App lock alive.
   openshell sandbox create --name "$SANDBOX" --from "$IMAGE" "${PROVIDER_ARGS[@]}" \
-    --policy "$HERE/policy.yaml" --no-auto-providers -- kyverno-main "$KIND" >"$LOG" 2>&1 &
+    --policy "$HERE/policy.yaml" --no-auto-providers -- kyverno-main "$KIND" 9>&- >"$LOG" 2>&1 &
 fi
 READY=0
 for _ in $(seq 1 150); do
@@ -501,6 +503,8 @@ if [ "$KIND" = maintainer ] && openshell provider get "$SLACK_PROVIDER" >/dev/nu
     instance_exec sh -c 'setsid nohup kyverno-digest --restart >> /tmp/kyverno-digest.log 2>&1 < /dev/null &' >/dev/null 2>&1
   fi
 fi
+
+unlock_github_app
 
 # The dashboard runs inside the maintainer sandbox (started by its main process); forward a port on this laptop to it.
 if [ "$KIND" = maintainer ]; then

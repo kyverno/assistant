@@ -103,7 +103,9 @@ The launcher skips the first-run setup that uses `gh` and refuses `--push-to-for
 another GitHub credential.
 
 Each launch [rotates the token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)
-and checks access again. The launcher keeps only the refresh token on the host in
+and checks access again. If two launches target the same sandbox, the second waits until the first
+finishes installing its credentials. Other sandbox names and runtimes can start independently.
+The launcher keeps only the refresh token on the host in
 `${XDG_CONFIG_HOME:-~/.config}/assistant/github-app/` (mode 600). OpenShell holds the access token. Plain Docker
 receives the access token in memory. Add `--reset` to your launch command to sign in again for just that sandbox.
 

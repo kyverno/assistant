@@ -175,6 +175,7 @@ instance_exec() { docker exec "$NAME" "$@"; }
 ensure_image
 
 step "3. Keys"
+lock_github_app docker
 info "secrets file: $SECRETS_FILE"
 APP_BINDING=""
 if container_exists; then
@@ -287,6 +288,7 @@ if [ "$ALREADY_RUNNING" = 1 ] && [ "$KEYS" = changed ]; then
   docker exec "$NAME" pkill -f 'dashboard --isolated' >/dev/null 2>&1
   info "keys changed: restarting the dashboard"
 fi
+unlock_github_app
 
 if [ -n "$BACKUP_DIR" ]; then
   info "restoring your state..."

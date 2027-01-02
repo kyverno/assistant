@@ -29,13 +29,16 @@ class Launcher(unittest.TestCase):
         self.old_keys = ("REPO_GITHUB_TOKEN=old\nCONTRIBUTOR_REPO_GITHUB_TOKEN=other\n"
                          "GH_TOKEN=cli\nGITHUB_TOKEN=legacy\nGIT_PUSH_TOKEN=push\nOPENAI_API_KEY=model\n")
         self.secrets.write_text(self.old_keys)
-        self.env = dict(HOME=tmp.name, PATH=f"{tmp.name}:/usr/bin:/bin", ASSISTANT_REPO="acme/tools",
+        self.env = dict(HOME=tmp.name, PATH=f"{tmp.name}:/usr/bin:/bin", PYTHON=sys.executable,
+                        ASSISTANT_REPO="acme/tools",
                         ASSISTANT_SECRETS_FILE=str(self.secrets), ASSISTANT_SKIP_PLATFORM_CHECK="1")
         # Only the external binaries are fakes. The launchers, including the Docker secret filtering,
         # run as shipped. Represent an existing sandbox and a pre-existing, unrelated gh credential.
         for tool, body in {
             "gh": 'touch "$HOME/gh-called"; exit 1',
             "python3": """
+if [ "$2" = -c ]; then exec "$PYTHON" "$@"; fi
+[ -z "$PROBE" ] || "$PYTHON" "$PROBE" refresh
 test "$FAIL_LOGIN" != 1 || exit 1
 echo "$5 $6 $7" > "$HOME/app-args"
 echo "42 maintainer 1800000000 ghu_fixture"
@@ -45,7 +48,10 @@ case "$*" in
   "container inspect -f "*kyverno.github-app*) echo "${BINDING-Iv1.example_42-maintainer}" ;;
   "container inspect -f "*Running*) echo true ;;
   "exec "*ASSISTANT_REPO*) echo acme/tools ;;
-  "exec -i "*) cat > "$HOME/injected"; echo changed ;;
+  "exec -i "*)
+    [ -z "$PROBE" ] || "$PYTHON" "$PROBE" inject
+    cat > "$HOME/injected"; echo changed ;;
+  "exec -it "*kyverno-start*) "$PYTHON" "$PROBE" chat ;;
 esac""",
             "openshell": """
 case "$*" in
@@ -56,11 +62,13 @@ case "$*" in
   "provider get assistant-slack") test "$HAS_SLACK" = 1 ;;
   "provider get "*) exit 1 ;;
   "provider update "*|"provider create "*)
+    [ -z "$PROBE" ] || "$PYTHON" "$PROBE" provider
     test "$REPO_GITHUB_TOKEN" = ghu_fixture || exit 1
     echo "$*" > "$HOME/provider" ;;
   "sandbox exec "*ASSISTANT_REPO*) echo acme/tools ;;
   "sandbox exec "*GITHUB_APP_EXPIRES_AT=*) echo "$*" > "$HOME/deadline" ;;
   "sandbox exec "*SLACK_DIGEST_TIME*) echo "08:30" ;;
+  "sandbox exec "*kyverno-start*) "$PYTHON" "$PROBE" chat ;;
   "sandbox exec "*) exit 1 ;;
 esac""",
         }.items():
@@ -68,8 +76,9 @@ esac""",
             binary.write_text("#!/bin/sh\n" + body + "\n")
             binary.chmod(0o700)
 
-    def launch(self, *args, **env):
-        result = subprocess.run([LAUNCHER, "--no-attach", *args], env={**self.env, **env},
+    def launch(self, *args, attach=False, **env):
+        flags = [] if attach else ["--no-attach"]
+        result = subprocess.run([LAUNCHER, *flags, *args], env={**self.env, **env},
                                 capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10)
         self.assertFalse((self.root / "gh-called").exists())
         self.assertNotIn("ghu_fixture", result.stdout + result.stderr)
@@ -120,6 +129,50 @@ esac""",
         result = self.launch("--github-app", CLIENT, "--no-openshell", "--reset")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "injected").read_text(), "REPO_GITHUB_TOKEN=ghu_fixture\nOPENAI_API_KEY=model\n")
+
+    def test_lock_failure_stops_before_sign_in(self):
+        for flags in ([], ["--no-openshell"]):
+            # A regular file cannot contain the lock directory.
+            result = self.launch(*flags, "--github-app", CLIENT, XDG_CONFIG_HOME=str(self.secrets))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("could not lock", result.stderr)
+            self.assertFalse((self.root / "app-args").exists())
+
+    def test_refresh_lock_covers_installation_but_not_chat(self):
+        # Try a competing lock at each boundary, without relying on scheduler timing.
+        probe = self.root / "probe.py"
+        probe.write_text("""
+import fcntl
+import sys
+from pathlib import Path
+
+home = Path.home()
+held = []
+for path in (home / ".config/assistant/github-app").glob("*.lock"):
+    with path.open("a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            held.append(path.name)
+with (home / "events").open("a") as events:
+    print(sys.argv[1], *held, file=events)
+""")
+        keys = set()
+        events = self.root / "events"
+        for flags, install in (([], "provider"), (["--no-openshell"], "inject")):
+            for name in ("first", "second"):
+                with self.subTest(install=install, name=name):
+                    events.write_text("")
+                    for reset in ([], ["--reset"]):
+                        result = self.launch(*flags, "--name", name, "--github-app", CLIENT, *reset,
+                                             SANDBOX_NAME=name, PROBE=str(probe), attach=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    lines = events.read_text().splitlines()
+                    self.assertRegex(lines[0], r"^refresh \S+$")
+                    key = lines[0].split()[1]
+                    self.assertNotIn(key, keys)
+                    keys.add(key)
+                    self.assertEqual(lines, [f"refresh {key}", f"{install} {key}", "chat"] * 2)
 
     def test_different_app_cannot_replace_credentials_for_the_same_repo_and_login(self):
         for flags in ([], ["--no-openshell"]):
