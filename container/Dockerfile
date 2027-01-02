@@ -47,9 +47,9 @@ COPY profiles/maintainer/hooks   /opt/kyverno/profiles/maintainer/hooks
 COPY profiles/maintainer/plugins /opt/kyverno/profiles/maintainer/plugins
 COPY profiles/maintainer/skills  /opt/kyverno/profiles/maintainer/skills
 COPY profiles/maintainer/cron    /opt/kyverno/profiles/maintainer/cron
-# The skill both profiles share for working on code (one source, installed with each profile).
-COPY container/skills/workspace /opt/kyverno/profiles/maintainer/skills/workspace
-COPY container/skills/workspace /opt/kyverno/profiles/contributor/skills/workspace
+# Both profiles use the same sandbox skills.
+COPY container/skills /opt/kyverno/profiles/maintainer/skills
+COPY container/skills /opt/kyverno/profiles/contributor/skills
 COPY profiles/contributor/SOUL.md profiles/contributor/config.yaml profiles/contributor/distribution.yaml profiles/contributor/.env.example profiles/contributor/.no-bundled-skills /opt/kyverno/profiles/contributor/
 COPY profiles/contributor/hooks   /opt/kyverno/profiles/contributor/hooks
 COPY profiles/contributor/plugins /opt/kyverno/profiles/contributor/plugins
@@ -206,9 +206,11 @@ COPY --from=build --chown=1000:1000 /opt/hermes-home /opt/hermes-home
 RUN ln -s /opt/hermes-home/.local/bin/hermes /usr/local/bin/hermes
 COPY --chmod=755 container/kyverno-start container/kyverno-main container/kyverno-digest container/kyverno-env container/dashboard-relay /usr/local/bin/
 COPY --chmod=755 container/seed-repo-docs.py /usr/local/bin/kyverno-seed-repo-docs
-# Clone a repository and install the toolchains it declares (Go, Node, the Kyverno CLI), for building and testing in the sandbox.
-COPY --chmod=755 container/assistant-workspace /usr/local/bin/assistant-workspace
+COPY --chmod=755 container/assistant-workspace container/kyverno-cluster /usr/local/bin/
 COPY --chmod=755 container/toolchains /usr/local/lib/kyverno/toolchains
+COPY container/cluster /usr/local/lib/kyverno/cluster
+# OpenShell matches executables by path. Give cluster downloads their own GET-only rule.
+RUN cp /usr/bin/curl /usr/local/lib/kyverno/cluster/download
 # The launcher, so a user can run the assistant from the image alone, without cloning this repository. It runs on the
 # user's machine, not in the sandbox: `docker run --rm IMAGE tar -C /opt/kyverno -c launcher | tar -x` copies it out.
 # The same release then carries the launcher and the image it starts, so the two cannot drift apart.

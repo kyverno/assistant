@@ -13,7 +13,11 @@ _release_file() {   # <repo> <tag> <file> <dest dir>
   rm -f "$TOOLS/.downloads/$3"; return $rc
 }
 tc_want() { _latest_tag kyverno/kyverno; }
-tc_have() { [ "$("$TOOLS/kyverno-tools/kyverno" version 2>/dev/null | awk '/Version:/{print $2}')" = "${1#v}" ] && [ -x "$TOOLS/kyverno-tools/chainsaw" ]; }
+tc_have() {
+  local installed
+  installed="$("$TOOLS/kyverno-tools/kyverno" version 2>/dev/null | awk '$1 == "Version:" {print $2}')" || return 1
+  [ "${installed#v}" = "${1#v}" ] && [ -x "$TOOLS/kyverno-tools/chainsaw" ]
+}
 tc_install() {
   local arch="$ARCH" tag; tag="$(_latest_tag kyverno/chainsaw)"
   mkdir -p "$TOOLS/kyverno-tools"

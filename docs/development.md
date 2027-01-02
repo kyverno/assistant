@@ -8,7 +8,7 @@ Repository layout, the Makefile targets, CI and releases.
 Makefile                 common lint, image build, scan and run targets (make help)
 container/               the sandbox: Dockerfile, launcher, policy, provider profiles (see container/README.md)
 .github/workflows/       lint, tests, the image build check and the release build
-tests/                   plugin, hook and image tests, with small synthetic fixtures
+tests/                   plugin, hook, image and sandbox admission tests
 profiles/maintainer/     the maintainer profile: distribution.yaml, SOUL.md, config.yaml, hooks/,
                          plugins/, skills/, cron/, sandbox/ (the host install's terminal image and policy)
 profiles/contributor/    the contributor profile: same shape, plus one plugin and scripts/contributor-watch.py
@@ -41,11 +41,14 @@ Run `make help` to see the available commands. The most useful targets are:
 
 Override `IMAGE` or `TAG` for a different local image name, for example `make image TAG=debug`.
 
+The [sandbox cluster helper](sandbox-cluster.md) is opt-in. It builds Kyverno from a clone
+and exercises its webhooks against a temporary API server and etcd inside the sandbox.
+
 **What CI checks on a pull request**
 
 | Workflow | Runs when you change | Checks |
 |---|---|---|
-| `container-lint` | `container/`, `tests/image/` | ShellCheck and Hadolint |
+| `container-lint` | `container/`, `tests/image/`, `tests/cluster/` | ShellCheck and Hadolint |
 | `test-plugins` | `profiles/`, `container/org/`, `container/hooks/`, `tests/` | The pack, the sequencer, the engine (ranking, change profile, budgets), the dashboard and journey state, and the safety hooks, in seconds |
 | `container-build` | `container/`, `profiles/`, `tests/image/` | Builds the image without publishing (so `verify-image.sh` runs), then `tests/image/run.sh`: the launcher as the installer extracts it, another organisation's pack, the hooks inside the image, and state kept across containers |
 
